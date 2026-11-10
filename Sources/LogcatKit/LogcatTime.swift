@@ -65,6 +65,12 @@ public enum LogcatTime {
         Int64((timestamp * 1000).rounded())
     }
 
+    /// Whole milliseconds, rounded. Every printed time goes through this, so the table, Copy and Export agree
+    /// even when the stored double sits just below a millisecond (1794248132.663 is stored as ...132.66299).
+    public static func milliseconds(_ timestamp: Double) -> Int64 {
+        Int64((timestamp * 1000).rounded())
+    }
+
     /// Formats a timestamp the way Android Studio's logcat does by default: `yyyy-MM-dd HH:mm:ss.SSS`.
     public static func format(_ timestamp: Double, includeDate: Bool = true, timeZone: TimeZone = .current) -> String {
         let (seconds, millis) = split(milliseconds(timestamp))
