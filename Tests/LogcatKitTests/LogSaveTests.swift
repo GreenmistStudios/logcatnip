@@ -631,8 +631,8 @@ private actor ReadEventBox {
             Issue.record("the saved file should be detected as a .logcat")
             return
         }
-        let readMetadata = try #require(readMetadata(events))
-        #expect(readMetadata == metadata)
+        let savedMetadata = try #require(readMetadata(events))
+        #expect(savedMetadata == metadata)
         let back = readEntries(events)
         #expect(back.count == 5)
         #expect(back.map(\.processName) == ["com.example.app:remote", "com.example.app", "com.google.android.gms.persistent", nil, "kernel"])
@@ -656,7 +656,7 @@ private actor ReadEventBox {
         #expect(try matching("package:mine level:INFO", in: entries, context: before) == [0, 1])
         #expect(try matching("package:mine level:INFO", in: back, context: after) == [0, 1])
         // Opening it somewhere else spells out what `package:mine` meant here.
-        #expect(readMetadata.filter(forMyPackages: ["com.other"]) == "package:com.example.app level:INFO")
+        #expect(savedMetadata.filter(forMyPackages: ["com.other"]) == "package:com.example.app level:INFO")
     }
 
     @Test func roundTripLongAndThreadtime() async throws {
