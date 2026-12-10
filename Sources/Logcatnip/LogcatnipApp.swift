@@ -133,6 +133,15 @@ struct LogcatCommands: Commands {
                 .keyboardShortcut("r")
                 .disabled(session?.isStreamSource != true)
             Divider()
+            Button("Take Screenshot") { session?.capture.takeScreenshot() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(session?.capture.canCapture != true)
+            Button(session?.capture.isRecording == true ? "Stop Screen Recording" : "Start Screen Recording") {
+                session?.capture.toggleRecording()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
+            .disabled(session?.capture.canCapture != true)
+            Divider()
             Button("Filter…") { session?.focusFilterRequest += 1 }
                 .keyboardShortcut("l")
                 .disabled(session == nil)

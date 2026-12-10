@@ -553,6 +553,7 @@ final class AppModel {
 
     func close(_ session: LogSession) {
         session.stop()
+        session.capture.discard()
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: index)
         if selectedSessionID == session.id {

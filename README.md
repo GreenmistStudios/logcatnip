@@ -54,6 +54,11 @@ Android Studio's Logcat window.
   lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
   after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
 - Pause, clear the view, clear the device buffer (`logcat -c`), and restart logcat.
+- **Screenshots and screen recording**, as in Android Studio's Logcat toolbar. The camera button (⌥⌘S) takes a
+  `screencap` and shows it with Copy and Save…. The record button (⌥⌘R) records up to 3 minutes; press it again,
+  or Stop in the status bar, to save. Emulators record WebM through the emulator console (`adb emu screenrecord`),
+  like Android Studio's emulator recording; devices record MP4 with `screenrecord`. Hold the record button to
+  turn Show Taps on or off; Logcatnip restores the device's own setting afterwards.
 - Android 6.0 and older: their logcat has no `-v epoch` or `-v uid`, so Logcatnip reads device-local times
   (in the Mac's time zone) and shows no uid. It switches automatically when getprop or logcat reports an old
   release.
@@ -241,7 +246,8 @@ device's unified log.
 
 - `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading saved
   logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter language,
-  find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery) and
+  find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery, screenshots
+  and screen recording) and
   simctl (simulators, `log stream`). No UI
   dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
