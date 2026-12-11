@@ -54,4 +54,21 @@ import Testing
     @Test func quotesRemotePaths() {
         #expect(ScreenCapture.shellQuote("it's") == "'it'\\''s'")
     }
+
+    @Test func keepsWrittenRecordingsOnly() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "keepIfWritten-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let missing = directory.appending(path: "missing.webm")
+        let empty = directory.appending(path: "empty.webm")
+        let written = directory.appending(path: "written.webm")
+        try Data().write(to: empty)
+        try Data([0x1A, 0x45, 0xDF, 0xA3]).write(to: written)
+
+        // The console can answer KO after the time limit even though the WebM is complete.
+        #expect(ScreenCapture.keepIfWritten(missing) == nil)
+        #expect(ScreenCapture.keepIfWritten(empty) == nil)
+        #expect(ScreenCapture.keepIfWritten(written) == written)
+    }
 }

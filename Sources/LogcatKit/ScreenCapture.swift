@@ -81,6 +81,15 @@ public enum ScreenCapture {
         return Int32(line.trimmingCharacters(in: .whitespaces))
     }
 
+    /// The written recording, when `url` holds a non-empty file: the emulator can answer `KO` to a stop
+    /// after the time limit even though it wrote the WebM, and a complete file beats the console's error.
+    /// `nil` when the file is missing or empty, and the caller discards it.
+    static func keepIfWritten(_ url: URL) -> URL? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 0
+        else { return nil }
+        return url
+    }
+
     static func shellQuote(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -98,7 +107,9 @@ extension ADB {
     }
 
     /// Starts recording the screen. Emulators (`emulator-NNNN` serials, which have a console) record WebM,
-    /// everything else MP4. Call `stop()` on the result to get the file.
+    /// everything else MP4. Call `stop()` on the result to get the file. The recording turns `show_touches`
+    /// on when `options.showTouches` and restores it in `stop()` and `cancel()`; callers must keep one
+    /// recording per device so the saved and restored values stay the device's real state.
     public func startScreenRecording(
         serial: String, isEmulator: Bool, options: ScreenRecordOptions, directory: URL
     ) async throws -> ScreenRecording {
@@ -186,7 +197,8 @@ public final class ScreenRecording: Sendable {
     }
 
     /// Stops recording and returns the finished file in the temporary directory. Throws, after cleaning up,
-    /// when there is no usable file; `screenrecord`'s own message is the error when it gave one.
+    /// when there is no usable file; `screenrecord`'s own message is the error when it gave one. A failed
+    /// pull keeps the recording on the device, and says so in the error.
     public func stop() async throws -> URL {
         let result: Result<URL, Error>
         do {
@@ -226,16 +238,30 @@ public final class ScreenRecording: Sendable {
 
     private func stopEmulator() async throws -> URL {
         let result = try await adb.run(["-s", serial, "emu", "screenrecord", "stop"])
-        if let error = ScreenCapture.consoleError(result.output) {
-            throw ADBError(error)
+        let consoleFailure = ScreenCapture.consoleError(result.output)
+        if let consoleFailure {
+            // The console can answer `KO` after the time limit even though the emulator wrote the WebM.
+            // A complete file beats the console's error; an empty one throws like before.
+            if let kept = ScreenCapture.keepIfWritten(localURL) { return kept }
+            try? FileManager.default.removeItem(at: localURL)
+            throw ADBError(consoleFailure)
         }
-        try await waitUntilWritten(localURL)
+        do {
+            try await waitUntilWritten(localURL)
+        } catch {
+            try? FileManager.default.removeItem(at: localURL)
+            throw error
+        }
         return localURL
     }
 
     private func stopDevice(_ device: DeviceProcess) async throws -> URL {
         // SIGINT makes screenrecord finish the MP4 before it exits; killing adb would leave it truncated.
-        await device.interrupt(adb: adb, serial: serial)
+        // A recording that already ended on its own needs no signal, and signalling then could hit a pid
+        // another process has since reused.
+        if device.isRunning() {
+            await device.interrupt(adb: adb, serial: serial)
+        }
         let exit = await withTaskGroup(of: DeviceProcess.Exit?.self) { group in
             group.addTask { await device.waitForExit() }
             group.addTask {
@@ -249,12 +275,15 @@ public final class ScreenRecording: Sendable {
             return first
         }
         let pull = try? await adb.run(["-s", serial, "pull", device.remotePath, localURL.path], timeout: .seconds(300))
-        await removeRemoteFile(device)
         guard let pull, pull.status == 0, FileManager.default.fileExists(atPath: localURL.path) else {
+            // Keep the remote file so a failed pull doesn't lose the only copy.
+            try? FileManager.default.removeItem(at: localURL)
             let message = exit?.message ?? pull.map(\.stderr).flatMap { $0.isEmpty ? nil : $0 }
                 ?? "Could not copy the recording from the device"
-            throw ADBError(message.trimmingCharacters(in: .whitespacesAndNewlines))
+            let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ADBError("\(text) (the recording is still on the device at \(device.remotePath))")
         }
+        await removeRemoteFile(device)
         return localURL
     }
 
@@ -327,9 +356,26 @@ public final class ScreenRecording: Sendable {
             }
         }
 
+        /// Whether screenrecord is still running. The end watcher stops a recording the moment it exits;
+        /// signalling then could hit a pid the kernel has already reused, so callers skip the signal.
+        func isRunning() -> Bool {
+            lock.withLock { finished == nil }
+        }
+
+        /// Signals this recording's own `screenrecord` with SIGINT so it finishes the file. The pid prints
+        /// first, but reading it can take a moment: wait briefly for it instead of `pkill`-ing every
+        /// `screenrecord` on the device, which would hit other sessions' recordings too. A recorder that
+        /// exits while waiting is skipped, so the signal can't land on a reused pid.
         func interrupt(adb: ADB, serial: String) async {
-            let command = pid.map { "kill -INT \($0)" } ?? "pkill -INT screenrecord"
-            _ = try? await adb.shell(serial: serial, command)
+            // 3 s is far more than the pid needs; a recorder that never printed one is left to `terminate`.
+            for attempt in 0..<30 {
+                guard isRunning() else { return }
+                if let pid {
+                    _ = try? await adb.shell(serial: serial, "kill -INT \(pid)")
+                    return
+                }
+                if attempt < 29 { try? await Task.sleep(for: .milliseconds(100)) }
+            }
         }
 
         func terminate() {
