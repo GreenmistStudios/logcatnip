@@ -551,8 +551,20 @@ final class AppModel {
         return session
     }
 
+    var hasActiveRecording: Bool { sessions.contains { $0.capture.isRecording } }
+
+    /// Cancels every active recording, for app quit: the recordings stop and Show Taps is restored.
+    /// The task ends when each cancel finishes, so quitting can wait for it.
+    func cancelActiveRecordings() -> Task<Void, Never> {
+        let controllers = sessions.map(\.capture)
+        return Task {
+            for controller in controllers { await controller.cancelRecording() }
+        }
+    }
+
     func close(_ session: LogSession) {
         session.stop()
+        session.capture.discard()
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: index)
         if selectedSessionID == session.id {

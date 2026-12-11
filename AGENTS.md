@@ -67,6 +67,9 @@ an ad-hoc signed release once signed ones exist.
   - `UnifiedLogParser.swift`: `log stream --style ndjson` parsing into `LogEntry`.
   - `Wireless.swift`: mDNS service parsing and tracking (`adb mdns`), the QR pairing payload, `adb pair`,
     `connect` and `disconnect` output, and matching discovered services to devices.
+  - `ScreenCapture.swift`: `screencap` screenshots, and screen recordings: WebM through the emulator console
+    (`adb emu screenrecord`) or MP4 with `screenrecord` on a device, stopped with SIGINT and pulled, with Show
+    Taps restored afterwards.
   - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing, and the line
     joining (`RecordMerger`, `LineSplitter`) the chunked reader uses.
   - `LogcatBriefFormat.swift`: `-v brief`, `-v time` and Firebase `L/Tag(pid): message` lines.
@@ -113,6 +116,8 @@ an ad-hoc signed release once signed ones exist.
   - `LogColors.swift`: level and per-tag colors, close to Android Studio's, for light and dark mode.
   - `WirelessModel.swift`, `WirelessConnectView.swift`, `QRCodeImage.swift`: the Connect over Wi-Fi sheet,
     its QR code, and the sidebar's Discovered list.
+  - `ScreenCaptureController.swift`, `ScreenCaptureViews.swift`: a session's Screenshot and Screen Record
+    buttons, the screenshot preview sheet, the status bar's recording timer, and the save panels.
   - `Settings.swift`, `SettingsView.swift`: `SettingsKey` / `Defaults` (UserDefaults) and the settings UI.
   - `Updater.swift`: wires `UpdateController` to the bundle and the `LOGCATNIP_UPDATE_*` hooks, the Software Update
     window and the Check for Updates… command.

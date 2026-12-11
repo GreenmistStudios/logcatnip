@@ -58,6 +58,8 @@ final class LogSession: Identifiable {
     private(set) var source: Source
     /// Find-in-results for this session's rows.
     let find = FindController()
+    /// Screenshots and screen recordings of the session's device.
+    let capture = ScreenCaptureController()
     /// Which buffer of a file this session shows; bug reports open one session per buffer.
     var fileSection: LogFileSection = .main
     private(set) var fileInfo: LogFileInfo?
@@ -151,6 +153,13 @@ final class LogSession: Identifiable {
         self.simctl = simctl
         self.model = model
         find.session = self
+        capture.session = self
+    }
+
+    /// The online device to take screenshots and recordings from.
+    var captureTarget: ScreenCaptureController.Target? {
+        guard let serial, let adb, let device = model?.device(serial: serial), device.isOnline else { return nil }
+        return .init(adb: adb, serial: serial, isEmulator: device.descriptor.isEmulator, deviceName: device.displayName)
     }
 
     /// The adb serial of an Android device session.

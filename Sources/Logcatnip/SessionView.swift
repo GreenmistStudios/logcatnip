@@ -11,6 +11,7 @@ struct SessionView: View {
         SessionContent(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
             .focusedSceneValue(\.session, session)
             .toolbar { SessionToolbar(session: session, showDate: $showDate, wrapLines: $wrapLines) }
+            .modifier(ScreenCapturePresenter(capture: session.capture))
     }
 }
 
@@ -82,6 +83,10 @@ private struct SessionToolbar: ToolbarContent {
                     Label("Restart", systemImage: "arrow.clockwise")
                 }
                 .help("Restart \(session.streamName) (⌘R)")
+            }
+
+            if session.serial != nil {
+                ScreenCaptureButtons(capture: session.capture)
             }
 
             Menu {
@@ -285,6 +290,16 @@ struct StatusBar: View {
                 SignalsBadge(session: session)
             }
             Spacer()
+            if case let .recording(startedAt, _) = session.capture.recordingState {
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    RecordingIndicator(elapsed: context.date.timeIntervalSince(startedAt)) {
+                        session.capture.stopRecording()
+                    }
+                }
+            } else if session.capture.recordingState == .finishing {
+                Text("Saving recording…")
+                    .foregroundStyle(.secondary)
+            }
             if session.isPaused {
                 Label("Paused", systemImage: "pause.circle.fill")
                     .foregroundStyle(.orange)
