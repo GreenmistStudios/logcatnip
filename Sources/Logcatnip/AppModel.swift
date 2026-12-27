@@ -7,10 +7,29 @@ import Observation
 struct Device: Identifiable, Hashable {
     var descriptor: DeviceDescriptor
     var properties: DeviceProperties?
+    /// True once getprop has been tried for this transport, whether or not it succeeded. Identity is unknown
+    /// until then, so a reused serial cannot be mistaken for the device that had it before.
+    var propertiesLoaded = false
+    /// What this device is after `AppModel` resolved conflicts between transports; nil until `propertiesLoaded`.
+    var identity: DeviceIdentity?
 
     var id: String { descriptor.serial }
     var serial: String { descriptor.serial }
     var isOnline: Bool { descriptor.isOnline }
+    var transport: DeviceTransport { DeviceTransport(descriptor: descriptor, properties: properties) }
+
+    /// The identity this transport reports on its own, before conflicts with other transports are resolved.
+    var baseIdentity: DeviceIdentity? {
+        propertiesLoaded ? DeviceIdentity(descriptor: descriptor, properties: properties) : nil
+    }
+
+    var rawState: TransportState {
+        TransportState(serial: serial, transport: transport, identity: baseIdentity, isOnline: isOnline)
+    }
+
+    var resolvedState: TransportState {
+        TransportState(serial: serial, transport: transport, identity: identity, isOnline: isOnline)
+    }
 
     var displayName: String {
         if let avd = properties?.avdName, !avd.isEmpty {
@@ -38,18 +57,73 @@ struct Device: Identifiable, Hashable {
     }
 }
 
+/// One physical device, with every adb transport it is currently reachable through (USB, Wi-Fi, ...).
+struct DeviceGroup: Identifiable {
+    /// Preferred transport first: online, then USB before emulator before Wi-Fi.
+    let transports: [Device]
+    let identity: DeviceIdentity?
+
+    var primary: Device { transports[0] }
+    var id: String { identity?.description ?? "transport:" + primary.serial }
+    var displayName: String { primary.displayName }
+    var isOnline: Bool { transports.contains(where: \.isOnline) }
+
+    var subtitle: String {
+        var parts: [String] = []
+        if let described = transports.first(where: { $0.properties?.release != nil && $0.properties?.apiLevel != nil }),
+           let release = described.properties?.release, let api = described.properties?.apiLevel {
+            parts.append("Android \(release), API \(api)")
+        }
+        let online = transports.filter(\.isOnline)
+        if online.isEmpty {
+            parts.append(primary.descriptor.state.description)
+        }
+        if online.count > 1 {
+            parts.append(online.map { $0.transport.label }.joined(separator: " + "))
+        } else {
+            parts.append(primary.serial)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 @MainActor
 @Observable
 final class AppModel {
     private(set) var adb: ADB?
     private(set) var adbError: String?
     private(set) var devices: [Device] = []
+    private(set) var simctl: Simctl?
+    /// Why simulators aren't listed (no Xcode, or simctl failing). Shown in Settings, not the sidebar, because
+    /// Android-only users don't need Xcode.
+    private(set) var simctlError: String?
+    /// Booted simulators.
+    private(set) var simulators: [SimulatorDevice] = []
     private(set) var sessions: [LogSession] = []
     var selectedSessionID: LogSession.ID?
+    let wireless = WirelessModel()
 
     @ObservationIgnored private var trackingTask: Task<Void, Never>?
-    @ObservationIgnored private var propertyRequests: Set<String> = []
-    @ObservationIgnored private var autoOpenedSerials: Set<String> = []
+    /// In-flight getprop requests by serial. The token lets a request that was overtaken (the transport went
+    /// away and came back) be ignored when it finally completes.
+    @ObservationIgnored private var propertyRequests: [String: UUID] = [:]
+    @ObservationIgnored private var simulatorTask: Task<Void, Never>?
+    @ObservationIgnored private var autoOpenedIdentities: Set<DeviceIdentity> = []
+    @ObservationIgnored private var autoOpenedSimulators: Set<String> = []
+    /// The longest the main actor was stuck since the last debug report; see `startDebugReporting`.
+    @ObservationIgnored private var mainLagMax: Duration = .zero
+
+    /// Devices grouped by identity, one entry per physical device.
+    var deviceGroups: [DeviceGroup] {
+        let byIdentity = Dictionary(devices.map { ($0.serial, $0) }, uniquingKeysWith: { first, _ in first })
+        return DeviceMatching.groups(devices.map(\.resolvedState))
+            .map { group in
+                let members = group.compactMap { byIdentity[$0.serial] }
+                return DeviceGroup(transports: members, identity: group[0].identity)
+            }
+            .filter { !$0.transports.isEmpty }
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
 
     var selectedSession: LogSession? {
         sessions.first { $0.id == selectedSessionID }
@@ -58,6 +132,8 @@ final class AppModel {
     func start() {
         guard trackingTask == nil else { return }
         connectADB()
+        connectSimulators()
+        wireless.runLaunchHooks(environment: ProcessInfo.processInfo.environment)
         if ProcessInfo.processInfo.environment["LOGCATNIP_DEBUG"] == "1" {
             startDebugReporting()
         }
@@ -79,6 +155,9 @@ final class AppModel {
     func shutdown() {
         trackingTask?.cancel()
         trackingTask = nil
+        simulatorTask?.cancel()
+        simulatorTask = nil
+        wireless.stop()
         for session in sessions {
             session.stop()
         }
@@ -86,17 +165,45 @@ final class AppModel {
 
     /// Prints session state to stderr every few seconds, for diagnosing the app from a terminal.
     private func startDebugReporting() {
+        // A 50 ms timer on the main actor that notices when it fires late: that delay is how long the main thread
+        // was busy, which is what "the UI stays responsive" means while a big file loads.
+        Task { [weak self] in
+            let clock = ContinuousClock()
+            while let self {
+                let start = clock.now
+                try? await Task.sleep(for: .milliseconds(50))
+                let lag = clock.now - start - .milliseconds(50)
+                if lag > self.mainLagMax { self.mainLagMax = lag }
+            }
+        }
         Task { [weak self] in
             while let self {
-                let devices = self.devices.map { "\($0.serial)[\($0.descriptor.state.description)]" }.joined(separator: ",")
-                FileHandle.standardError.write(Data("[logcatnip] devices=\(devices) sessions=\(self.sessions.count)\n".utf8))
+                let devices = self.devices.map {
+                    "\($0.serial)[\($0.descriptor.state.description),\($0.transport.rawValue),\($0.identity?.description ?? "?")]"
+                }.joined(separator: ",")
+                let simulators = self.simulators.map(\.name).joined(separator: ",")
+                let header = "[logcatnip] devices=\(devices) groups=\(self.deviceGroups.count) simulators=\(simulators) "
+                    + "sessions=\(self.sessions.count)\n"
+                FileHandle.standardError.write(Data(header.utf8))
+                let lagMilliseconds = Int(self.mainLagMax.components.seconds * 1000
+                    + self.mainLagMax.components.attoseconds / 1_000_000_000_000_000)
+                FileHandle.standardError.write(Data("[logcatnip] mainLagMax=\(lagMilliseconds)ms\n".utf8))
+                self.mainLagMax = .zero
+                FileHandle.standardError.write(Data("[logcatnip] \(self.wireless.debugSummary)\n".utf8))
                 for session in self.sessions {
-                    let line = "[logcatnip]   \(session.title): status=\(session.status.label) paused=\(session.isPaused) "
+                    let stats = session.processNameStats
+                    let markers = session.entries.filter { $0.kind == .marker }
+                    let line = "[logcatnip]   \(session.title): status=\(session.status.label) format=\(session.streamsModernFormat ? "modern" : "legacy") paused=\(session.isPaused) "
                         + "follow=\(session.autoScroll) total=\(session.totalCount) visible=\(session.visibleCount) "
-                        + "rows=\(session.rows.count) processes=\(session.processNames.count) "
-                        + "filter=\"\(session.filterQuery)\" error=\(session.filterError?.message ?? "-")\n"
+                        + "rows=\(session.rows.count) processes=\(stats.running) pending=\(stats.pending) "
+                        + "unresolved=\(stats.unresolvable) "
+                        + "filter=\"\(session.filterQuery)\" error=\(session.filterError?.message ?? "-") "
+                        + "serial=\(session.serial ?? "-") identity=\(session.identity?.description ?? "-") "
+                        + "markers=\(markers.count) lastMarker=\"\(markers.last?.message ?? "-")\" "
+                        + "dups=\(Self.duplicateCount(in: session))\n"
                     FileHandle.standardError.write(Data(line.utf8))
                     FileHandle.standardError.write(Data("[logcatnip]     options: \(session.viewOptions.summary)\n".utf8))
+                    FileHandle.standardError.write(Data("[logcatnip]     \(session.signalDebugSummary())\n".utf8))
                     if session.find.isVisible {
                         FileHandle.standardError.write(Data("[logcatnip]     \(session.find.debugSummary())\n".utf8))
                     }
@@ -104,6 +211,14 @@ final class AppModel {
                         FileHandle.standardError.write(Data("[logcatnip]     table: \(table.debugSummary())\n".utf8))
                         FileHandle.standardError.write(Data("[logcatnip]     \(table.debugViewSummary())\n".utf8))
                     }
+                }
+                for session in self.sessions {
+                    guard let times = Self.fileTimesLine(for: session) else { continue }
+                    FileHandle.standardError.write(Data(times.utf8))
+                }
+                for session in self.sessions {
+                    guard let load = Self.fileLoadLine(for: session) else { continue }
+                    FileHandle.standardError.write(Data(load.utf8))
                 }
                 try? await Task.sleep(for: .seconds(3))
             }
@@ -252,24 +367,78 @@ final class AppModel {
         }
     }
 
+    /// The first and last log times of a file session as the table shows them and as Export writes them, to
+    /// check from a terminal that an import took the right year and that both agree on the milliseconds.
+    private static func fileTimesLine(for session: LogSession) -> String? {
+        guard case .file = session.source,
+              let first = session.entries.first(where: { $0.kind == .log }),
+              let last = session.entries.last(where: { $0.kind == .log })
+        else { return nil }
+        return "[logcatnip]   \(session.title) times: "
+            + "first=\"\(LogcatTime.format(first.timestamp))\" export=\(LogcatTime.formatEpoch(first.timestamp)) "
+            + "last=\"\(LogcatTime.format(last.timestamp))\" export=\(LogcatTime.formatEpoch(last.timestamp))\n"
+    }
+
+    /// How a file session's load is going and what it found: the format, progress, the device and the process name
+    /// of its first entry, to check an import from a terminal.
+    private static func fileLoadLine(for session: LogSession) -> String? {
+        guard case .file = session.source, let loader = session.fileLoader else { return nil }
+        let percent = Int((loader.progress?.fraction ?? 0) * 100)
+        let loadText: String
+        switch loader.state {
+        case .running: loadText = loader.progress?.phase == .extracting ? "extracting" : "running \(percent)%"
+        case .finished: loadText = "done " + String(format: "%.1fs", loader.elapsed ?? 0)
+        case .cancelled: loadText = "stopped \(percent)%"
+        case let .failed(message): loadText = "failed \(message)"
+        }
+        let firstProcess = session.entries.first { $0.kind == .log }.flatMap { session.processName(for: $0) }
+        return "[logcatnip]   \(session.title) file: format=\(loader.format?.rawValue ?? "?") "
+            + "section=\(session.fileSection.rawValue) load=\(loadText) "
+            + "delivered=\(loader.delivered[session.fileSection] ?? 0) firstProcess=\(firstProcess ?? "-") "
+            + "info=\"\(session.fileInfo?.summary ?? "-")\"\n"
+    }
+
+    private struct EntryKey: Hashable {
+        let timestamp: Double
+        let pid: Int32
+        let tid: Int32
+        let tag: String
+        let message: String
+    }
+
+    /// Visible log entries (last 20,000 rows) that repeat an earlier one: what a reattach must not produce.
+    private static func duplicateCount(in session: LogSession) -> Int {
+        var seenIDs = Set<Int>()
+        var seen = Set<EntryKey>()
+        var duplicates = 0
+        for row in session.rows.suffix(20_000) {
+            guard seenIDs.insert(row.entryID).inserted, let entry = session.entry(for: row), entry.kind == .log else { continue }
+            let key = EntryKey(timestamp: entry.timestamp, pid: entry.pid, tid: entry.tid, tag: entry.tag, message: entry.message)
+            if !seen.insert(key).inserted { duplicates += 1 }
+        }
+        return duplicates
+    }
+
     /// (Re)locates adb using the current settings and restarts device tracking.
     func connectADB() {
         trackingTask?.cancel()
         let override = UserDefaults.standard.string(forKey: SettingsKey.adbPath)
         guard let adb = ADB.locate(overridePath: override) else {
             self.adb = nil
+            wireless.stop()
             adbError = "adb not found. Install the Android SDK platform-tools or set the adb path in Settings."
             return
         }
         self.adb = adb
         adbError = nil
+        wireless.start(adb: adb, app: self)
         trackingTask = Task { [weak self] in
             for await event in adb.trackDevices() {
                 guard let self else { return }
                 switch event {
                 case let .devices(descriptors):
                     self.adbError = nil
-                    self.update(descriptors)
+                    self.updateDevices(descriptors)
                 case let .failed(message):
                     self.adbError = message.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -277,62 +446,179 @@ final class AppModel {
         }
     }
 
+    /// Locates simctl and follows booted simulators, or stops when the setting is off.
+    func connectSimulators() {
+        simulatorTask?.cancel()
+        simulatorTask = nil
+        guard UserDefaults.standard.bool(forKey: SettingsKey.showSimulators) else {
+            simctl = nil
+            simctlError = nil
+            updateSimulators([])
+            return
+        }
+        simulatorTask = Task { [weak self] in
+            let located = await Simctl.locate()
+            guard let self, !Task.isCancelled else { return }
+            switch located {
+            case let .unavailable(message):
+                self.simctl = nil
+                self.simctlError = message
+                self.updateSimulators([])
+            case let .found(simctl):
+                self.simctl = simctl
+                self.simctlError = nil
+                for await event in simctl.trackBootedDevices() {
+                    guard !Task.isCancelled else { return }
+                    switch event {
+                    case let .devices(booted):
+                        self.simctlError = nil
+                        self.updateSimulators(booted)
+                    case let .failed(message):
+                        self.simctlError = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+        }
+    }
+
+    func simulator(udid: String) -> SimulatorDevice? {
+        simulators.first { $0.udid == udid }
+    }
+
+    func updateSimulators(_ booted: [SimulatorDevice]) {
+        let before = Set(simulators.map(\.udid))
+        simulators = booted
+        let after = Set(booted.map(\.udid))
+        for udid in before.subtracting(after) {
+            for session in sessions where session.udid == udid {
+                session.deviceWentOffline()
+            }
+        }
+        for udid in after.subtracting(before) {
+            for session in sessions where session.udid == udid {
+                session.simulatorBooted()
+            }
+        }
+        refreshTitles()
+        for udid in after.subtracting(before) {
+            autoOpenIfNeeded(simulator: udid)
+        }
+    }
+
     func device(serial: String) -> Device? {
         devices.first { $0.serial == serial }
     }
 
-    private func update(_ descriptors: [DeviceDescriptor]) {
+    func updateDevices(_ descriptors: [DeviceDescriptor]) {
         let previous = Dictionary(uniqueKeysWithValues: devices.map { ($0.serial, $0) })
         devices = descriptors.map { descriptor in
-            var device = Device(descriptor: descriptor, properties: previous[descriptor.serial]?.properties)
-            if !descriptor.isOnline { device.properties = previous[descriptor.serial]?.properties }
+            var device = Device(descriptor: descriptor)
+            if let old = previous[descriptor.serial] {
+                device.properties = old.properties
+                device.propertiesLoaded = old.propertiesLoaded
+                // A serial can be reused by another device (emulator-5554 running a different AVD), so read
+                // the properties again whenever a transport comes online instead of trusting the old ones.
+                if descriptor.isOnline, !old.isOnline { device.propertiesLoaded = false }
+            }
+            if !descriptor.isOnline { propertyRequests[descriptor.serial] = nil }
             return device
         }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        for serial in propertyRequests.keys where !descriptors.contains(where: { $0.serial == serial }) {
+            propertyRequests[serial] = nil
+        }
 
-        let online = Set(devices.filter(\.isOnline).map(\.serial))
-        let wasOnline = Set(previous.values.filter(\.isOnline).map(\.serial))
-
-        for device in devices where device.isOnline && device.properties == nil {
+        resolveIdentities()
+        for device in devices where device.isOnline && (!device.propertiesLoaded || device.properties == nil) {
             loadProperties(serial: device.serial)
         }
-        for serial in wasOnline.subtracting(online) {
-            for session in sessions where session.serial == serial {
-                session.deviceWentOffline()
-            }
-        }
-        for serial in online.subtracting(wasOnline) {
-            for session in sessions where session.serial == serial {
-                session.deviceCameOnline()
-            }
-        }
+        reconcileSessions()
     }
 
     private func loadProperties(serial: String) {
-        guard let adb, !propertyRequests.contains(serial) else { return }
-        propertyRequests.insert(serial)
+        guard let adb, propertyRequests[serial] == nil else { return }
+        let token = UUID()
+        propertyRequests[serial] = token
         Task { [weak self] in
             let properties = try? await adb.properties(serial: serial)
-            guard let self else { return }
-            self.propertyRequests.remove(serial)
-            if let index = self.devices.firstIndex(where: { $0.serial == serial }), let properties {
-                self.devices[index].properties = properties
+            guard let self, self.propertyRequests[serial] == token else { return }
+            self.propertyRequests[serial] = nil
+            if let index = self.devices.firstIndex(where: { $0.serial == serial }) {
+                if let properties {
+                    self.devices[index].properties = properties
+                } else if !self.devices[index].propertiesLoaded {
+                    // The old properties may belong to whatever used this serial before; don't derive an
+                    // identity from them.
+                    self.devices[index].properties = nil
+                }
+                self.devices[index].propertiesLoaded = true
             }
-            self.refreshTitles()
+            self.resolveIdentities()
+            self.reconcileSessions()
             self.autoOpenIfNeeded(serial: serial)
         }
     }
 
-    /// Opens a session for the first device that shows up, so a fresh window starts showing logs.
+    /// Gives every transport its identity, keeping two transports that would claim the same one apart.
+    private func resolveIdentities() {
+        let resolved = DeviceMatching.resolveConflicts(devices.map(\.rawState))
+        for (index, state) in resolved.enumerated() where devices[index].identity != state.identity {
+            devices[index].identity = state.identity
+        }
+    }
+
+    /// Brings every device session in line with the transports adb reports. Called whenever the transports or
+    /// their identities change, so it must be idempotent. This is where a session follows its device to a new
+    /// serial: a Wi-Fi port, an emulator port, or USB versus Wi-Fi.
+    private func reconcileSessions() {
+        let states = devices.map(\.resolvedState)
+        for session in sessions {
+            guard let serial = session.serial, var identity = session.identity, session.status != .stopped else { continue }
+            // A session opened before getprop answered only knows its transport serial.
+            if identity.kind == .transport, identity.value == serial,
+               let known = device(serial: serial)?.identity, known.isStable {
+                session.adopt(identity: known)
+                identity = known
+            }
+            guard let target = DeviceMatching.preferredTransport(for: identity, current: serial, in: states) else {
+                // Still online with an unknown identity means getprop has not answered yet: wait for it.
+                if device(serial: serial)?.isOnline != true { session.deviceWentOffline() }
+                continue
+            }
+            if session.status == .disconnected || target.serial != serial {
+                session.reattach(serial: target.serial, transport: target.transport)
+            }
+        }
+        refreshTitles()
+    }
+
+    /// Opens a session for the first device that shows up, so a fresh window starts showing logs. Each device
+    /// is opened automatically once, so closing its session doesn't bring it back.
     private func autoOpenIfNeeded(serial: String) {
-        guard UserDefaults.standard.bool(forKey: SettingsKey.autoOpenSessions),
-              !autoOpenedSerials.contains(serial),
-              !sessions.contains(where: { $0.serial == serial }),
-              device(serial: serial)?.isOnline == true
+        guard autoOpenEnabled,
+              let device = device(serial: serial), device.isOnline, let identity = device.identity,
+              !autoOpenedIdentities.contains(identity),
+              !sessions.contains(where: { $0.identity == identity })
         else { return }
-        autoOpenedSerials.insert(serial)
+        autoOpenedIdentities.insert(identity)
         if sessions.isEmpty {
             openSession(serial: serial)
         }
+    }
+
+    /// The simulator counterpart of `autoOpenIfNeeded(serial:)`. A UDID is stable, so it is the identity.
+    private func autoOpenIfNeeded(simulator udid: String) {
+        guard autoOpenEnabled,
+              !autoOpenedSimulators.contains(udid),
+              !sessions.contains(where: { $0.udid == udid })
+        else { return }
+        autoOpenedSimulators.insert(udid)
+        if sessions.isEmpty {
+            openSession(simulator: udid)
+        }
+    }
+
+    private var autoOpenEnabled: Bool {
+        UserDefaults.standard.bool(forKey: SettingsKey.autoOpenSessions)
     }
 
     // MARK: Sessions
@@ -340,8 +626,24 @@ final class AppModel {
     @discardableResult
     func openSession(serial: String) -> LogSession? {
         guard let adb else { return nil }
-        autoOpenedSerials.insert(serial)
-        let session = LogSession(source: .device(serial: serial), adb: adb, model: self)
+        let identity = device(serial: serial)?.identity ?? DeviceIdentity(kind: .transport, value: serial)
+        var chosen = serial
+        if identity.isStable,
+           let preferred = DeviceMatching.preferredTransport(for: identity, current: serial, in: devices.map(\.resolvedState)) {
+            chosen = preferred.serial
+        }
+        autoOpenedIdentities.insert(identity)
+        return openStreamingSession(LogSession(source: .device(serial: chosen, identity: identity), adb: adb, model: self))
+    }
+
+    @discardableResult
+    func openSession(simulator udid: String) -> LogSession? {
+        guard let simctl else { return nil }
+        autoOpenedSimulators.insert(udid)
+        return openStreamingSession(LogSession(source: .simulator(udid: udid), simctl: simctl, model: self))
+    }
+
+    private func openStreamingSession(_ session: LogSession) -> LogSession {
         sessions.append(session)
         selectedSessionID = session.id
         refreshTitles()
@@ -363,19 +665,38 @@ final class AppModel {
         session.find.applyNow()
     }
 
-    /// Selects an existing session for the device, or opens one.
+    /// Selects an existing session for the device, or opens one. A session counts if it follows the same
+    /// device, even when it currently streams over another transport.
     func showDevice(serial: String) {
-        if let existing = sessions.first(where: { $0.serial == serial }) {
+        let identity = device(serial: serial)?.identity
+        if let existing = sessions.first(where: { $0.serial == serial || (identity != nil && $0.identity == identity) }) {
             selectedSessionID = existing.id
         } else {
             openSession(serial: serial)
         }
     }
 
+    /// Selects an existing session for the simulator, or opens one.
+    func showSimulator(udid: String) {
+        if let existing = sessions.first(where: { $0.udid == udid }) {
+            selectedSessionID = existing.id
+        } else {
+            openSession(simulator: udid)
+        }
+    }
+
     func openFile(_ url: URL) {
-        let session = LogSession(source: .file(url), adb: adb, model: self)
-        sessions.append(session)
+        let session = addFileSession(url: url, section: .main)
         selectedSessionID = session.id
+        FileLoader(url: url, primary: session, model: self).start()
+    }
+
+    /// A session for a file. Bug reports add one per extra buffer while they load.
+    @discardableResult
+    func addFileSession(url: URL, section: LogFileSection) -> LogSession {
+        let session = LogSession(source: .file(url), adb: adb, model: self)
+        session.fileSection = section
+        sessions.append(session)
         refreshTitles()
         if let initialFilter = ProcessInfo.processInfo.environment["LOGCATNIP_FILTER"] {
             session.filterQuery = initialFilter
@@ -383,11 +704,23 @@ final class AppModel {
         }
         applyDebugView(to: session)
         applyDebugFind(to: session)
-        session.loadFile()
+        return session
+    }
+
+    var hasActiveRecording: Bool { sessions.contains { $0.capture.isRecording } }
+
+    /// Cancels every active recording, for app quit: the recordings stop and Show Taps is restored.
+    /// The task ends when each cancel finishes, so quitting can wait for it.
+    func cancelActiveRecordings() -> Task<Void, Never> {
+        let controllers = sessions.map(\.capture)
+        return Task {
+            for controller in controllers { await controller.cancelRecording() }
+        }
     }
 
     func close(_ session: LogSession) {
         session.stop()
+        session.capture.discard()
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: index)
         if selectedSessionID == session.id {
