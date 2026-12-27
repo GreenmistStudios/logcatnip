@@ -11,6 +11,7 @@ struct SessionView: View {
         SessionContent(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
             .focusedSceneValue(\.session, session)
             .toolbar { SessionToolbar(session: session, showDate: $showDate, wrapLines: $wrapLines) }
+            .modifier(ScreenCapturePresenter(capture: session.capture))
     }
 }
 
@@ -82,6 +83,10 @@ private struct SessionToolbar: ToolbarContent {
                     Label("Restart", systemImage: "arrow.clockwise")
                 }
                 .help("Restart \(session.streamName) (⌘R)")
+            }
+
+            if session.serial != nil {
+                ScreenCaptureButtons(capture: session.capture)
             }
 
             Menu {
@@ -162,15 +167,20 @@ struct FilterBar: View {
             .help("Match case")
 
             Picker("Level", selection: levelBinding) {
-                Text("Any Level").tag(LogLevel?.none)
+                Text("Any Level").tag(LevelSelection.any)
                 Divider()
                 ForEach(LogLevel.allCases, id: \.self) { level in
-                    Text(level.name.capitalized).tag(LogLevel?.some(level))
+                    Text(level.name.capitalized).tag(LevelSelection.minimum(level))
+                }
+                // Without a matching tag the pop-up would show nothing for a level the picker cannot express.
+                if session.levelSelection == .mixed {
+                    Divider()
+                    Text("Mixed").tag(LevelSelection.mixed)
                 }
             }
             .labelsHidden()
             .fixedSize()
-            .help("Minimum log level (edits the level: term)")
+            .help("Minimum log level (edits the top-level level: term; Mixed when the level comes from is: or a group)")
 
             Button {
                 showingHelp.toggle()
@@ -192,10 +202,16 @@ struct FilterBar: View {
         return FilterLibrary.isFavorite(session.filterQuery)
     }
 
-    private var levelBinding: Binding<LogLevel?> {
+    private var levelBinding: Binding<LevelSelection> {
         Binding(
-            get: { session.minimumLevel },
-            set: { session.setMinimumLevel($0) }
+            get: { session.levelSelection },
+            set: { selection in
+                switch selection {
+                case .any: session.setMinimumLevel(nil)
+                case let .minimum(level): session.setMinimumLevel(level)
+                case .mixed: break
+                }
+            }
         )
     }
 
@@ -263,8 +279,27 @@ struct StatusBar: View {
             } else if let name = session.filter.name {
                 Label(name, systemImage: "line.3.horizontal.decrease")
                     .foregroundStyle(.secondary)
+            } else if let info = session.fileInfo, !info.summary.isEmpty {
+                Text(info.summary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(info.details)
+            }
+            if !session.signalSummary.isEmpty {
+                SignalsBadge(session: session)
             }
             Spacer()
+            if case let .recording(startedAt, _) = session.capture.recordingState {
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    RecordingIndicator(elapsed: context.date.timeIntervalSince(startedAt)) {
+                        session.capture.stopRecording()
+                    }
+                }
+            } else if session.capture.recordingState == .finishing {
+                Text("Saving recording…")
+                    .foregroundStyle(.secondary)
+            }
             if session.isPaused {
                 Label("Paused", systemImage: "pause.circle.fill")
                     .foregroundStyle(.orange)
@@ -272,8 +307,7 @@ struct StatusBar: View {
                 Text("Not following")
                     .foregroundStyle(.secondary)
             }
-            Text(session.status.label)
-                .foregroundStyle(statusColor)
+            statusText
             Text(countText)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -281,6 +315,33 @@ struct StatusBar: View {
         .font(.caption)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+    }
+
+    /// The status, or while a file loads, how far it has got, with a progress bar and Cancel for big files.
+    @ViewBuilder
+    private var statusText: some View {
+        if let loader = session.fileLoader, loader.state == .running {
+            if loader.showsProgress {
+                ProgressView(value: loader.progress?.fraction)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .frame(width: 120)
+                Button("Cancel") { loader.cancel() }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            }
+            Text(loadingText(loader.progress))
+                .foregroundStyle(.secondary)
+        } else {
+            Text(session.status.label)
+                .foregroundStyle(statusColor)
+        }
+    }
+
+    private func loadingText(_ progress: LogFileProgress?) -> String {
+        if progress?.phase == .extracting { return "Extracting…" }
+        guard let fraction = progress?.fraction else { return "Loading…" }
+        return "Loading… \(Int(fraction * 100))%"
     }
 
     private var countText: String {
@@ -311,6 +372,7 @@ struct FilterHelpView: View {
         Example(query: "level:WARN", description: "warnings and above"),
         Example(query: "is:crash", description: "crashes and ANRs"),
         Example(query: "is:stacktrace", description: "entries with stack traces"),
+        Example(query: "is:anr is:leak", description: "ANRs and leaks"),
         Example(query: "tag:Activity -tag=:ActivityTaskManager", description: "tag contains / not equal"),
         Example(query: "tag~:^(Okhttp|Retrofit)", description: "tag regex"),
         Example(query: "age:5m", description: "logged in the last 5 minutes"),
@@ -329,6 +391,7 @@ struct FilterHelpView: View {
         ("level:WARN", "WARN and above (V, D, I, W, E, A also work)"),
         ("age:30s age:5m age:2h age:1d", "Recent entries only"),
         ("is:crash  is:stacktrace", "Crashes / entries containing stack traces"),
+        ("is:anr  is:leak  is:jank", "ANRs / leaks / skipped frames and slow work"),
         ("is:error  is:firebase", "Exactly one level / Firebase SDK tags"),
         ("pid:123  tid:456", "Process or thread id"),
         ("name:\"My filter\"", "Names the filter"),
@@ -348,7 +411,7 @@ struct FilterHelpView: View {
                     }
                 }
             }
-            Text("Spaces separate terms with the lowest precedence: `foo bar tag:a | tag:b` means `\"foo bar\" & (tag:a | tag:b)`. Among them, terms with the same key are ORed and the rest ANDed: `tag:a tag:b level:W` means `(tag:a | tag:b) & level:W`. Quote values that contain spaces, & or |. Right-click a log line to filter by its tag, package or process.")
+            Text("Spaces separate terms with the lowest precedence: `foo bar tag:a | tag:b` means `\"foo bar\" & (tag:a | tag:b)`. Among them, terms with the same key are ORed and the rest ANDed: `tag:a tag:b level:W` means `(tag:a | tag:b) & level:W`. Quote values that contain spaces, & or |. Right-click a log line to show only or hide its tag, package or process; the new term applies to the whole query.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

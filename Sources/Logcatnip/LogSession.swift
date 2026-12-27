@@ -58,6 +58,13 @@ final class LogSession: Identifiable {
     private(set) var source: Source
     /// Find-in-results for this session's rows.
     let find = FindController()
+    /// Screenshots and screen recordings of the session's device.
+    let capture = ScreenCaptureController()
+    /// Which buffer of a file this session shows; bug reports open one session per buffer.
+    var fileSection: LogFileSection = .main
+    private(set) var fileInfo: LogFileInfo?
+    /// Observed, so the status bar follows a load's progress.
+    private(set) var fileLoader: FileLoader?
     private(set) var baseTitle = ""
     var title = ""
     private(set) var status: Status = .starting
@@ -77,9 +84,34 @@ final class LogSession: Identifiable {
     private(set) var visibleCount = 0
     /// Incremented to ask the filter field to take focus.
     var focusFilterRequest = 0
+    /// Counts and groups of `signals`, reassigned only when the index changes so views aren't invalidated
+    /// on every flush.
+    private(set) var signalSummary = SignalSummary()
+    /// Whether Next Crash / Next Error have somewhere to go. Assigned only when they flip, so the menu
+    /// isn't rebuilt on every flush.
+    private(set) var hasCrashTargets = false
+    private(set) var hasErrorTargets = false
+    /// Bumped when which occurrences the filter shows may have changed: a refilter, trim or clear, a signal
+    /// change, or a flush that showed an anchor row. The popover reads it instead of `visibleCount`, which
+    /// changes on every flush and misses refilters that keep the count.
+    private(set) var visibilityGeneration = 0
 
     @ObservationIgnored private(set) var entries: [LogEntry] = []
     @ObservationIgnored private(set) var rows: [Row] = []
+    /// Crashes, ANRs, leaks and warnings in `entries`. Keyed by entry, so refilters leave it alone.
+    @ObservationIgnored private(set) var signals = SignalIndex()
+    /// Rows of the visible error and assert entries, for scroller ticks and Next Error.
+    @ObservationIgnored private(set) var errorRows = IncrementalRowIndex.errors
+    /// Every entry that matched an anchor rule of a crash, native crash or ANR (all of a burst's reports, not
+    /// just the first), so the table tints them with a set lookup. Kept from the index's changes.
+    @ObservationIgnored private(set) var fatalAnchorIDs: Set<Int> = []
+    /// The same for leaks, out of memory and jank.
+    @ObservationIgnored private(set) var warningAnchorIDs: Set<Int> = []
+    /// Rows of the visible entries in `fatalAnchorIDs` and `warningAnchorIDs`, for the scroller ticks and as
+    /// the source of Next Crash. A burst can have several; ``visibleSignalRows(kinds:)`` keeps one per
+    /// occurrence.
+    @ObservationIgnored private(set) var fatalAnchorRows = IncrementalRowIndex()
+    @ObservationIgnored private(set) var warningAnchorRows = IncrementalRowIndex()
     @ObservationIgnored var onRowsChanged: ((RowsChange) -> Void)?
 
     @ObservationIgnored private let adb: ADB?
@@ -89,6 +121,12 @@ final class LogSession: Identifiable {
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private var lastFilteredID = -1
     @ObservationIgnored private var filterGeneration = 0
+    /// Bumped whenever `rows` changes, for caches of row indexes.
+    @ObservationIgnored private var rowsGeneration = 0
+    @ObservationIgnored private var signalDebugCheck: (key: [Int], verdict: String)?
+    /// The `signals.generation` that `signalSummary` was built from, so flushes without signal changes
+    /// don't rebuild and compare it.
+    @ObservationIgnored private var signalSummaryGeneration = -1
     @ObservationIgnored private var refilterInFlight = false
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private var filterDebounce: Task<Void, Never>?
@@ -98,7 +136,10 @@ final class LogSession: Identifiable {
     @ObservationIgnored private var streamToken: UUID?
     @ObservationIgnored private var lastTimestamp: Double?
     @ObservationIgnored private var resumeAfter: Double?
-    @ObservationIgnored private var useLegacyFormat = false
+    /// Set when logcat itself reported that it has no `-v epoch` / `-v uid`; a transient failure never sets it.
+    @ObservationIgnored private var legacyFormatDetected = false
+    /// Whether the current stream passes `-v epoch -v uid`; read by the debug report.
+    @ObservationIgnored private(set) var streamsModernFormat = true
     @ObservationIgnored private var restartAttempts = 0
 
     @ObservationIgnored private var processRefreshInFlight = false
@@ -112,6 +153,13 @@ final class LogSession: Identifiable {
         self.simctl = simctl
         self.model = model
         find.session = self
+        capture.session = self
+    }
+
+    /// The online device to take screenshots and recordings from.
+    var captureTarget: ScreenCaptureController.Target? {
+        guard let serial, let adb, let device = model?.device(serial: serial), device.isOnline else { return nil }
+        return .init(adb: adb, serial: serial, isEmulator: device.descriptor.isEmulator, deviceName: device.displayName)
     }
 
     /// The adb serial of an Android device session.
@@ -161,7 +209,7 @@ final class LogSession: Identifiable {
                 baseTitle = udid
             }
         case let .file(url):
-            baseTitle = url.lastPathComponent
+            baseTitle = fileSection.title.map { "\(url.lastPathComponent) · \($0)" } ?? url.lastPathComponent
         }
     }
 
@@ -196,12 +244,12 @@ final class LogSession: Identifiable {
 
     func start() {
         let stream: AsyncStream<LogStreamEvent>
-        var modern = true
         switch source {
         case let .device(serial, _):
             guard let adb else { return }
             let api = model?.device(serial: serial)?.properties?.apiLevel
-            modern = !useLegacyFormat && (api ?? 99) >= 24
+            let modern = !legacyFormatDetected && ADB.LogcatOptions.modernFormatSupported(apiLevel: api)
+            streamsModernFormat = modern
             let options = ADB.LogcatOptions(buffers: Defaults.logcatBuffers, since: resumeAfter, modernFormat: modern)
             stream = adb.logcat(serial: serial, options: options)
         case let .simulator(udid):
@@ -228,14 +276,16 @@ final class LogSession: Identifiable {
                         self.restartAttempts = 0
                     }
                     self.ingest(batch)
-                case let .ended(status, error):
-                    self.logcatEnded(status: status, error: error, receivedAny: receivedAny, modernFormat: modern)
+                case let .ended(exit):
+                    self.logcatEnded(exit)
                 }
             }
         }
     }
 
     func stop() {
+        // Closing the Events or Radio session of a bug report shouldn't abandon the system log still loading.
+        if fileSection == .main { fileLoader?.cancel() }
         streamToken = nil
         streamTask?.cancel()
         streamTask = nil
@@ -250,6 +300,8 @@ final class LogSession: Identifiable {
         clear()
         resumeAfter = nil
         lastTimestamp = nil
+        legacyFormatDetected = false
+        restartAttempts = 0
         start()
     }
 
@@ -294,32 +346,28 @@ final class LogSession: Identifiable {
         start()
     }
 
-    private func logcatEnded(status exitStatus: Int32, error: String, receivedAny: Bool, modernFormat: Bool) {
+    private func logcatEnded(_ exit: LogcatExit) {
         streamToken = nil
-        let message = error.trimmingCharacters(in: .whitespacesAndNewlines)
-        if serial != nil, !receivedAny, modernFormat, exitStatus != 0, !useLegacyFormat {
-            // Pre-Nougat logcat rejects -v epoch / -v uid.
-            useLegacyFormat = true
+        switch exit.recovery(restartAttempts: restartAttempts, deviceOnline: isSourceOnline) {
+        case .useLegacyFormat:
+            legacyFormatDetected = true
+            appendMarker("logcat doesn't support -v epoch or -v uid; using the legacy format")
             start()
-            return
-        }
-        let online = isSourceOnline
-        if online, restartAttempts < 3 {
+        case .restart:
             restartAttempts += 1
-            appendMarker("\(streamName) exited\(message.isEmpty ? "" : ": \(message)"); restarting")
+            appendMarker("\(streamName) exited\(exit.detail.map { ": \($0)" } ?? " (\(exit.status))"); restarting")
             resumeAfter = lastTimestamp
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.streamToken == nil, self.isLive else { return }
                 self.start()
             }
-            return
-        }
-        if online {
-            status = .failed(message.isEmpty ? "\(streamName) exited (\(exitStatus))" : message)
-        } else {
+        case .waitForDevice:
             status = .disconnected
             appendMarker(disconnectedText)
+        case let .fail(message):
+            status = .failed(message)
+            appendMarker("\(streamName) failed: \(message)")
         }
     }
 
@@ -327,26 +375,59 @@ final class LogSession: Identifiable {
         udid != nil ? "Simulator shut down" : "Device disconnected"
     }
 
-    func loadFile() {
-        guard case let .file(url) = source else { return }
+    // MARK: File loading
+
+    func beginLoading(_ loader: FileLoader) {
+        fileLoader = loader
         status = .loading
-        Task { [weak self] in
-            let result: Result<[LogEntry], Error> = await Task.detached(priority: .userInitiated) {
-                do {
-                    let data = try Data(contentsOf: url)
-                    return .success(LogFileImporter.parse(String(decoding: data, as: UTF8.self)))
-                } catch {
-                    return .failure(error)
-                }
-            }.value
-            guard let self else { return }
-            switch result {
-            case let .success(entries):
-                self.ingest(entries)
-                self.status = .loaded
-            case let .failure(error):
-                self.status = .failed(error.localizedDescription)
-            }
+    }
+
+    func ingestLoaded(_ batch: [LogEntry]) {
+        ingest(batch)
+    }
+
+    func setFileInfo(_ info: LogFileInfo) {
+        fileInfo = info
+    }
+
+    /// A bug report's `ps` section names its processes once, for the whole file. There's no live device to
+    /// ask again, so names go straight onto the unnamed entries instead of through the resolver's lookups.
+    func adoptProcessNames(_ names: [Int32: String]) {
+        let assignments = names.mapValues { ProcessNameResolver.Assignment(name: $0, firstSeq: firstID) }
+        let update = ProcessNameResolver.Update(assignments: assignments)
+        guard update.apply(to: &entries, scanLimit: entries.count) > 0 else { return }
+        if filter.dependsOnProcessNames {
+            refilter()
+        } else {
+            onRowsChanged?(.refreshVisible)
+        }
+    }
+
+    /// A `.logcat` file carries the filter it was saved with, and Android Studio applies it on open; so do we.
+    func applyFileMetadata(_ metadata: LogcatFileMetadata) {
+        if let device = metadata.device { fileInfo = LogFileInfo(device: device) }
+        let query = metadata.filter(forMyPackages: Defaults.myPackages).trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return }
+        filterQuery = query
+        applyFilterNow()
+    }
+
+    func finishLoading(delivered: Int, state: FileLoader.State, fraction: Double?) {
+        switch state {
+        case .running:
+            return
+        case .finished:
+            status = .loaded
+        case .cancelled:
+            appendMarker("Stopped loading at \(Int((fraction ?? 0) * 100))%")
+            status = .stopped
+        case let .failed(message):
+            status = .failed(message)
+        }
+        let kept = entries.lazy.filter { $0.kind == .log }.count
+        if delivered > kept {
+            appendMarker("Showing the newest \(kept.formatted()) of \(delivered.formatted()) entries. "
+                + "Raise Settings › Logcat › Keep up to for more.")
         }
     }
 
@@ -362,6 +443,7 @@ final class LogSession: Identifiable {
 
     private func ingest(_ batch: [LogEntry]) {
         let now = ProcessInfo.processInfo.systemUptime
+        let start = entries.count
         entries.reserveCapacity(entries.count + batch.count)
         for var entry in batch {
             if let resumeAfter {
@@ -375,7 +457,9 @@ final class LogSession: Identifiable {
             lastTimestamp = entry.timestamp
             entries.append(entry)
         }
+        applySignalChanges(signals.ingest(entries[start...]))
         trimIfNeeded()
+        updateSignalSummary()
         if processResolver.needsLookup { requestProcessNames() }
         scheduleFlush()
     }
@@ -401,6 +485,7 @@ final class LogSession: Identifiable {
         let drop = entries.count - limit * 9 / 10
         entries.removeFirst(drop)
         firstID += drop
+        applySignalChanges(signals.removeEntries(before: firstID, remaining: entries))
         let removedRows = firstRowIndex(atOrAfter: firstID)
         guard removedRows > 0 else { return }
         var removedEntries = 0
@@ -411,7 +496,13 @@ final class LogSession: Identifiable {
         }
         visibleCount = max(0, visibleCount - removedEntries)
         rows.removeFirst(removedRows)
+        rowsGeneration += 1
+        errorRows.removeFront(removedRows)
+        fatalAnchorRows.removeFront(removedRows)
+        warningAnchorRows.removeFront(removedRows)
+        visibilityGeneration += 1
         find.rowsRemovedFront(removedRows)
+        updateNavigationTargets()
         onRowsChanged?(.reloaded(removedFront: removedRows))
     }
 
@@ -447,16 +538,24 @@ final class LogSession: Identifiable {
         let context = filterContext()
         var newRows: [Row] = []
         var matched = 0
+        let start = rows.count
+        let anchorRowCount = fatalAnchorRows.count + warningAnchorRows.count
+        let hasAnchors = !fatalAnchorIDs.isEmpty || !warningAnchorIDs.isEmpty
         for entry in entries[startIndex...] where filter.matches(entry, context: context) {
             matched += 1
+            let row = start + newRows.count
+            errorRows.note(entry, firstRow: row)
+            if hasAnchors { noteAnchor(entry.id, row: row) }
             Self.appendRows(for: entry, to: &newRows)
         }
         lastFilteredID = nextID - 1
         guard !newRows.isEmpty else { return }
-        let start = rows.count
         rows.append(contentsOf: newRows)
+        rowsGeneration += 1
         visibleCount += matched
+        if fatalAnchorRows.count + warningAnchorRows.count != anchorRowCount { visibilityGeneration += 1 }
         find.rowsAppended()
+        updateNavigationTargets()
         onRowsChanged?(.appended(start..<rows.count))
     }
 
@@ -468,6 +567,145 @@ final class LogSession: Identifiable {
         for line in 0..<lines {
             rows.append(Row(entryID: entry.id, line: line))
         }
+    }
+
+    // MARK: Signals
+
+    private func updateSignalSummary() {
+        guard signals.generation != signalSummaryGeneration else { return }
+        signalSummaryGeneration = signals.generation
+        let summary = SignalSummary(signals)
+        if summary != signalSummary { signalSummary = summary }
+        visibilityGeneration += 1
+        updateNavigationTargets()
+    }
+
+    /// Keeps the anchor sets and rows in step with what the index added and trimmed, so no flush walks the
+    /// occurrences. Promotions move an occurrence's id but not its anchor entries, so they change nothing here.
+    private func applySignalChanges(_ changes: SignalIndexChanges) {
+        for anchor in changes.removedAnchors {
+            // Their rows were trimmed from the front with the entries, and `removeFront` drops them.
+            if anchor.kind.isFatal { fatalAnchorIDs.remove(anchor.entryID) } else { warningAnchorIDs.remove(anchor.entryID) }
+        }
+        for anchor in changes.addedAnchors {
+            if anchor.kind.isFatal { fatalAnchorIDs.insert(anchor.entryID) } else { warningAnchorIDs.insert(anchor.entryID) }
+            // The index reports anchors as their entries arrive, so `flushRows` notes their rows. An entry that
+            // already has a row joins in order instead. A refilter in flight is fine either way: it took its
+            // snapshot of the sets with the entries, and flushes what came after.
+            if anchor.entryID <= lastFilteredID, !refilterInFlight,
+               let row = rowIndex(of: Row(entryID: anchor.entryID, line: 0)) {
+                if anchor.kind.isFatal { fatalAnchorRows.insert(row) } else { warningAnchorRows.insert(row) }
+            }
+        }
+    }
+
+    private func noteAnchor(_ entryID: Int, row: Int) {
+        if fatalAnchorIDs.contains(entryID) {
+            fatalAnchorRows.insert(row)
+        } else if warningAnchorIDs.contains(entryID) {
+            warningAnchorRows.insert(row)
+        }
+    }
+
+    /// Ascending rows, one per occurrence of `kinds` the filter shows: the first visible row among its anchor
+    /// entries, so a filter that hides one report of a burst (InputDispatcher's) still finds another
+    /// (ActivityManager's). Built from the anchor rows when asked, for navigation, so it costs the visible
+    /// anchor rows of `kinds` and flushes never pay for it.
+    func visibleSignalRows(kinds: Set<SignalKind>) -> [Int] {
+        let fatal = kinds.isDisjoint(with: SignalKind.fatal) ? [] : fatalAnchorRows.rows
+        let warnings = kinds.isDisjoint(with: SignalKind.warnings) ? [] : warningAnchorRows.rows
+        let candidates = fatal.isEmpty ? warnings : warnings.isEmpty ? fatal : (fatal + warnings).sorted()
+        var seen = Set<Int>()
+        var result: [Int] = []
+        for row in candidates where row < rows.count {
+            guard let id = signals.occurrenceID(forEntryID: rows[row].entryID), seen.insert(id).inserted,
+                  let occurrence = signals.occurrence(id: id), kinds.contains(occurrence.kind)
+            else { continue }
+            result.append(row)
+        }
+        return result
+    }
+
+    /// The occurrence's first visible row among its anchor entries, or nil when the filter hides them all.
+    func visibleRow(ofOccurrence id: Int) -> Int? {
+        guard let occurrence = signals.occurrence(id: id) else { return nil }
+        for anchor in occurrence.anchorEntryIDs {
+            if let row = rowIndex(of: Row(entryID: anchor, line: 0)) { return row }
+        }
+        return nil
+    }
+
+    /// Whether the filter shows any of the occurrence's anchor entries.
+    func occurrenceIsVisible(_ occurrence: SignalOccurrence) -> Bool {
+        occurrenceIsVisible(id: occurrence.id)
+    }
+
+    func occurrenceIsVisible(id: Int) -> Bool {
+        visibleRow(ofOccurrence: id) != nil
+    }
+
+    /// Whether `entryID` reported a crash, native crash or ANR, for the row tint.
+    func isFatalAnchor(_ entryID: Int) -> Bool {
+        fatalAnchorIDs.contains(entryID)
+    }
+
+    private func updateNavigationTargets() {
+        // Every anchor belongs to an occurrence, so any visible one is somewhere to go.
+        let crashes = !fatalAnchorRows.isEmpty
+        if crashes != hasCrashTargets { hasCrashTargets = crashes }
+        let errors = !errorRows.isEmpty
+        if errors != hasErrorTargets { hasErrorTargets = errors }
+    }
+
+    // MARK: Navigation
+
+    /// Selects and reveals the next or previous visible occurrence of `kinds`, wrapping around, from the
+    /// selection or the visible rows. Leaves the filter alone and stops following new logs, as find does.
+    func navigateSignal(_ direction: FindDirection, kinds: Set<SignalKind>) {
+        reveal(FindResults.target(in: visibleSignalRows(kinds: kinds), direction, from: navigationAnchor))
+    }
+
+    /// Selects and reveals the next or previous visible error or assert entry.
+    func navigateError(_ direction: FindDirection) {
+        reveal(errorRows.target(direction, from: navigationAnchor))
+    }
+
+    /// Jumps to one occurrence, for the signals popover. Beeps when the filter hides it.
+    func revealOccurrence(id: Int) {
+        reveal(visibleRow(ofOccurrence: id))
+    }
+
+    private var navigationAnchor: FindAnchor {
+        find.table?.findAnchor ?? .none
+    }
+
+    private func reveal(_ row: Int?) {
+        guard let row, let table = find.table else {
+            NSSound.beep()
+            return
+        }
+        table.revealFindMatch(row: row, highlight: nil)
+    }
+
+    /// One line for `LOGCATNIP_DEBUG`. Rebuilds the index from the buffer and compares occurrence and anchor
+    /// ids, so it shows whether incremental ingest and trims kept it exact (see ``SignalIndex`` for when a trim
+    /// through a burst can't). Rebuilt once per state.
+    func signalDebugSummary() -> String {
+        let key = [signals.generation, firstID, entries.count]
+        if signalDebugCheck?.key != key {
+            var expected = SignalIndex()
+            expected.ingest(entries)
+            let actualIDs = signals.occurrences.map(\.anchorEntryIDs)
+            let expectedIDs = expected.occurrences.map(\.anchorEntryIDs)
+            let verdict = actualIDs == expectedIDs ? "ok" : "MISMATCH(\(expectedIDs.count) vs \(actualIDs.count))"
+            signalDebugCheck = (key, verdict)
+        }
+        let counts: [(String, SignalKind)] = [
+            ("crash", .crash), ("native", .nativeCrash), ("anr", .anr), ("leak", .leak), ("oom", .outOfMemory),
+            ("jank", .performance),
+        ]
+        let text = counts.map { "\($0.0)=\(signals.count(of: $0.1))" }.joined(separator: " ")
+        return "signals: \(text) groups=\(signals.groups.count) check=\(signalDebugCheck?.verdict ?? "-")"
     }
 
     // MARK: Filtering
@@ -507,26 +745,49 @@ final class LogSession: Identifiable {
         let filter = filter
         let context = filterContext()
         let lastID = nextID - 1
+        let fatalIDs = fatalAnchorIDs
+        let warningIDs = warningAnchorIDs
         refilterInFlight = true
 
         Task { [weak self] in
-            let (rows, visible) = await Task.detached(priority: .userInitiated) {
+            let (rows, visible, errorRows, fatalRows, warningRows) = await Task.detached(priority: .userInitiated) {
+                var errors = IncrementalRowIndex.errors
+                var fatalRows = IncrementalRowIndex()
+                var warningRows = IncrementalRowIndex()
+                let hasAnchors = !fatalIDs.isEmpty || !warningIDs.isEmpty
                 var rows: [Row] = []
                 var visible = 0
                 for entry in snapshot where filter.matches(entry, context: context) {
                     visible += 1
+                    errors.note(entry, firstRow: rows.count)
+                    if hasAnchors {
+                        if fatalIDs.contains(entry.id) {
+                            fatalRows.insert(rows.count)
+                        } else if warningIDs.contains(entry.id) {
+                            warningRows.insert(rows.count)
+                        }
+                    }
                     LogSession.appendRows(for: entry, to: &rows)
                 }
-                return (rows, visible)
+                return (rows, visible, errors, fatalRows, warningRows)
             }.value
             guard let self, generation == self.filterGeneration else { return }
             self.refilterInFlight = false
             // Entries may have been trimmed while filtering.
             let firstValid = rows.firstIndex { $0.entryID >= self.firstID } ?? rows.count
             self.rows = firstValid == 0 ? rows : Array(rows[firstValid...])
+            self.rowsGeneration += 1
+            self.errorRows = errorRows
+            self.errorRows.removeFront(firstValid)
+            self.fatalAnchorRows = fatalRows
+            self.fatalAnchorRows.removeFront(firstValid)
+            self.warningAnchorRows = warningRows
+            self.warningAnchorRows.removeFront(firstValid)
+            self.visibilityGeneration += 1
             self.visibleCount = firstValid == 0 ? visible : Set(self.rows.map(\.entryID)).count
             self.lastFilteredID = lastID
             self.find.rowsReplaced()
+            self.updateNavigationTargets()
             self.onRowsChanged?(.reloaded(removedFront: 0))
             self.flushRows()
         }
@@ -548,6 +809,15 @@ final class LogSession: Identifiable {
     func clear() {
         entries.removeAll(keepingCapacity: true)
         rows.removeAll(keepingCapacity: true)
+        rowsGeneration += 1
+        errorRows.reset()
+        fatalAnchorRows.reset()
+        warningAnchorRows.reset()
+        fatalAnchorIDs.removeAll()
+        warningAnchorIDs.removeAll()
+        visibilityGeneration += 1
+        signals.reset()
+        updateSignalSummary()
         firstID = nextID
         lastFilteredID = nextID - 1
         filterGeneration += 1
@@ -555,6 +825,7 @@ final class LogSession: Identifiable {
         totalCount = 0
         visibleCount = 0
         find.rowsReplaced()
+        updateNavigationTargets()
         onRowsChanged?(.reloaded(removedFront: 0))
     }
 
@@ -623,41 +894,23 @@ final class LogSession: Identifiable {
 
     // MARK: Query editing
 
-    static func quoted(_ value: String) -> String {
-        let needsQuotes = value.isEmpty || value.contains { $0.isWhitespace || "\"'()&|\\".contains($0) }
-        guard needsQuotes else { return value }
-        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
-    }
+    /// Kept so the table's context menu keeps building its terms the same way.
+    static func quoted(_ value: String) -> String { FilterQueryEditor.quoted(value) }
 
-    /// Appends a term such as `tag=:Foo` to the query and applies it immediately.
+    /// Adds a term such as `tag=:Foo` or `-tag=:Foo` to the whole query and applies it immediately.
     func addTerm(_ term: String) {
-        let base = filterQuery.trimmingCharacters(in: .whitespaces)
-        filterQuery = base.isEmpty ? term : "\(base) \(term)"
+        filterQuery = FilterQueryEditor.adding(term, to: filterQuery)
         applyFilterNow()
         FilterLibrary.remember(filterQuery)
     }
 
-    private static let levelTermPattern = try! NSRegularExpression(pattern: #"(^|\s)level:(\S+)"#, options: [.caseInsensitive])
+    /// What the level picker shows, from the applied filter rather than the query text. While the field holds an
+    /// invalid query this is the level of the filter that is actually applied.
+    var levelSelection: LevelSelection { filter.levelSelection }
 
-    /// The level of a `level:` term in the query, if there is exactly one.
-    var minimumLevel: LogLevel? {
-        let range = NSRange(filterQuery.startIndex..., in: filterQuery)
-        let matches = Self.levelTermPattern.matches(in: filterQuery, range: range)
-        guard matches.count == 1, let valueRange = Range(matches[0].range(at: 2), in: filterQuery) else { return nil }
-        return LogLevel(name: String(filterQuery[valueRange]))
-    }
-
-    /// Replaces any `level:` terms in the query.
+    /// Replaces the query's top-level level terms, or removes them for `nil`.
     func setMinimumLevel(_ level: LogLevel?) {
-        let range = NSRange(filterQuery.startIndex..., in: filterQuery)
-        var query = Self.levelTermPattern.stringByReplacingMatches(in: filterQuery, range: range, withTemplate: "$1")
-            .trimmingCharacters(in: .whitespaces)
-        query = query.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-        if let level {
-            query = query.isEmpty ? "level:\(level.name)" : "\(query) level:\(level.name)"
-        }
-        filterQuery = query
+        filterQuery = FilterQueryEditor.settingMinimumLevel(level, in: filterQuery)
         applyFilterNow()
     }
 
