@@ -107,8 +107,8 @@ extension ADB {
     }
 
     /// Starts recording the screen. Emulators (`emulator-NNNN` serials, which have a console) record WebM,
-    /// everything else MP4. Call `stop()` on the result to get the file. The recording turns `show_touches`
-    /// on when `options.showTouches` and restores it in `stop()` and `cancel()`; callers must keep one
+    /// everything else MP4. Call `stop()` on the result to get the file. The recording sets `show_touches`
+    /// to `options.showTouches` and restores it in `stop()` and `cancel()`; callers must keep one
     /// recording per device so the saved and restored values stay the device's real state.
     public func startScreenRecording(
         serial: String, isEmulator: Bool, options: ScreenRecordOptions, directory: URL
@@ -116,7 +116,7 @@ extension ADB {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let format: ScreenRecordingFormat = isEmulator ? .webm : .mp4
         let localURL = directory.appending(path: "\(UUID().uuidString).\(format.fileExtension)")
-        let previousShowTouches = options.showTouches ? try? await setShowTouches(serial: serial, true) : nil
+        let previousShowTouches = try? await setShowTouches(serial: serial, options.showTouches)
 
         do {
             if isEmulator {
