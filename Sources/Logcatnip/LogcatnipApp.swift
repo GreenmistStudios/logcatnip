@@ -57,7 +57,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationWillTerminate(_ notification: Notification) {
+        // Recording cleanup is async and can't run here; applicationShouldTerminate cancels recordings
+        // first when there are any.
         model?.shutdown()
+    }
+
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Quitting mid-recording would leave Show Taps on and an emulator recording running until its
+        // time limit; cancel() restores the setting and stops the recorder. Best-effort with a five-second
+        // budget, then the app quits either way.
+        guard let model, model.hasActiveRecording else { return .terminateNow }
+        let work = model.cancelActiveRecordings()
+        Task { @MainActor in
+            let timeout = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                work.cancel()
+            }
+            await work.value
+            timeout.cancel()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -94,6 +115,9 @@ struct LogcatCommands: Commands {
                     Text("No devices connected")
                 }
             }
+            Button("Connect over Wi-Fi…") { model.wireless.presentSheet(tab: .qrCode) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(model.adb == nil)
             Button("Open Log File…") { FilePanels.openLogFile(model: model) }
                 .keyboardShortcut("o")
             Divider()
@@ -142,6 +166,15 @@ struct LogcatCommands: Commands {
                 .keyboardShortcut("r")
                 .disabled(session?.isStreamSource != true)
             Divider()
+            Button("Take Screenshot") { session?.capture.takeScreenshot() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(session?.capture.canCapture != true)
+            Button(session?.capture.isRecording == true ? "Stop Screen Recording" : "Start Screen Recording") {
+                session?.capture.toggleRecording()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
+            .disabled(session?.capture.canCapture != true)
+            Divider()
             Button("Filter…") { session?.focusFilterRequest += 1 }
                 .keyboardShortcut("l")
                 .disabled(session == nil)
@@ -157,6 +190,21 @@ struct LogcatCommands: Commands {
             Button("Use Selection for Find") { session?.find.useSelectionForFind() }
                 .keyboardShortcut("e")
                 .disabled(session == nil)
+            Divider()
+            // Xcode's Jump to Next/Previous Issue keys. ⇧⌘[ and ⇧⌘] stay free for window tabs.
+            Button("Next Crash") { session?.navigateSignal(.next, kinds: SignalKind.fatal) }
+                .keyboardShortcut("'")
+                .disabled(session?.hasCrashTargets != true)
+            Button("Previous Crash") { session?.navigateSignal(.previous, kinds: SignalKind.fatal) }
+                .keyboardShortcut("'", modifiers: [.command, .shift])
+                .disabled(session?.hasCrashTargets != true)
+            Button("Next Error") { session?.navigateError(.next) }
+                .keyboardShortcut("]")
+                .disabled(session?.hasErrorTargets != true)
+            Button("Previous Error") { session?.navigateError(.previous) }
+                .keyboardShortcut("[")
+                .disabled(session?.hasErrorTargets != true)
+            Divider()
             Button("Scroll to End") { session?.autoScroll = true }
                 .keyboardShortcut(.downArrow, modifiers: [.command])
                 .disabled(session == nil)

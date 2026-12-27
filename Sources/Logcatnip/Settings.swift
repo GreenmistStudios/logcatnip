@@ -14,6 +14,8 @@ enum SettingsKey {
     /// Soft wrap for sessions opened from now on: each session wraps on its own, and the last value chosen
     /// with View > Soft Wrap (or the toolbar button) becomes the next session's starting point.
     static let wrapLines = "wrapLines"
+    static let recentWifiHosts = "recentWifiHosts"
+    static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
     /// Owned by `UpdateController`, which also reads when it last checked and which version was skipped.
@@ -35,7 +37,9 @@ enum Defaults {
             SettingsKey.wrapLines: false,
             SettingsKey.defaultViewOptions: "",
             SettingsKey.logcatBuffers: "",
+            SettingsKey.recentWifiHosts: [String](),
             SettingsKey.filterPrecedenceChecked: false,
+            SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
         ])
     }
@@ -140,5 +144,25 @@ enum FilterLibrary {
 
     static func dismissPrecedenceWarnings() {
         UserDefaults.standard.removeObject(forKey: SettingsKey.precedenceChangedFilters)
+    }
+}
+
+/// Hosts connected over Wi-Fi by address, newest first, so the Connect over Wi-Fi sheet can offer them again.
+enum WirelessHosts {
+    static let limit = 10
+
+    static var recent: [String] {
+        UserDefaults.standard.stringArray(forKey: SettingsKey.recentWifiHosts) ?? []
+    }
+
+    /// `host` is the normalized `host:port` that `adb connect` accepted.
+    static func remember(_ host: String) {
+        var items = recent.filter { $0 != host }
+        items.insert(host, at: 0)
+        UserDefaults.standard.set(Array(items.prefix(limit)), forKey: SettingsKey.recentWifiHosts)
+    }
+
+    static func forget(_ host: String) {
+        UserDefaults.standard.set(recent.filter { $0 != host }, forKey: SettingsKey.recentWifiHosts)
     }
 }

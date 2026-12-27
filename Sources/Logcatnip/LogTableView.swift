@@ -241,7 +241,7 @@ struct LogTableView: NSViewRepresentable {
                 // Reloading drops the selection; the rows are the same ones, so it can simply be put back.
                 // A card is selected whole, so rows picked in the table grow to their entries.
                 if !selection.isEmpty { tableView.selectRowIndexes(expandedToEntries(selection), byExtendingSelection: false) }
-                updateFindMarkers()
+                updateMarkers()
                 if let anchor {
                     restore(anchor, settleFollow: false)
                     // SwiftUI may still lay out after this update, so settle again once it is done.
@@ -277,7 +277,7 @@ struct LogTableView: NSViewRepresentable {
                 // A long line may have arrived; the column is sized from the session's widest line, not from
                 // the cells that happen to be on screen.
                 if session.widestLineCells != appliedWidestCells { updateMessageColumnWidth() }
-                updateFindMarkers()
+                updateMarkers()
                 if session.autoScroll { scrollToEnd() }
             case let .reloaded(removedFront):
                 let selectedIDs = selectedEntryIDs()
@@ -287,7 +287,7 @@ struct LogTableView: NSViewRepresentable {
                 if removedFront == 0 { resetMessageWidth() }
                 reloadAll()
                 restoreSelection(selectedIDs)
-                updateFindMarkers()
+                updateMarkers()
                 if session.autoScroll {
                     scrollToEnd()
                 } else if removedFront > 0 {
@@ -687,6 +687,21 @@ struct LogTableView: NSViewRepresentable {
             session?.rows.count ?? 0
         }
 
+        /// Tints every line of an entry that reported a crash or ANR. A set lookup, so scrolling stays cheap.
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            if let cardLayout, let session, row < session.rows.count {
+                return cardRowView(tableView, row: row, cardLayout: cardLayout, session: session)
+            }
+            let view = tableView.makeView(withIdentifier: LogRowView.identifier, owner: nil) as? LogRowView ?? LogRowView()
+            view.identifier = LogRowView.identifier
+            var tinted = false
+            if let session, row < session.rows.count {
+                tinted = session.isFatalAnchor(session.rows[row].entryID)
+            }
+            view.isFatal = tinted
+            return view
+        }
+
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let session, let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue),
                   row < session.rows.count
@@ -860,14 +875,21 @@ struct LogTableView: NSViewRepresentable {
                     tableView.reloadData(forRowIndexes: IndexSet(integersIn: rows), columnIndexes: columns)
                 }
             }
-            updateFindMarkers()
+            updateMarkers()
         }
 
-        private func updateFindMarkers() {
+        /// Refreshes every tick layer. Called whenever rows or find matches change; each source is cached
+        /// or kept incrementally, so this costs a few array copies.
+        private func updateMarkers() {
             guard let session else { return }
             let find = session.find
             let markers = scrollView.markers
             markers.rowCount = session.rows.count
+            markers.setRows(session.errorRows.rows, for: .errors, style: LogColors.errorMarker)
+            // Every visible report of a burst gets a tick (an ANR's InputDispatcher and ActivityManager lines),
+            // which shows where each was logged and keeps this proportional to the new rows.
+            markers.setRows(session.warningAnchorRows.rows, for: .warnings, style: LogColors.warningMarker)
+            markers.setRows(session.fatalAnchorRows.rows, for: .fatal, style: LogColors.fatalMarker)
             markers.setRows(find.isActive ? find.results.rows : [], for: .findMatches, style: LogColors.findMarker)
             let current = find.currentRow.flatMap { find.isActive && find.results.contains($0) ? [$0] : nil } ?? []
             markers.setRows(current, for: .currentFindMatch, style: LogColors.currentFindMarker)
@@ -1197,9 +1219,8 @@ extension LogTableView.Coordinator {
         return cell
     }
 
-    /// Draws the card behind the row. Nil in the table, which uses AppKit's default row view.
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        guard let cardLayout, let session, row < session.rows.count else { return nil }
+    /// Draws the card behind the row, tinted like the table's rows when the entry reported a crash or ANR.
+    func cardRowView(_ tableView: NSTableView, row: Int, cardLayout: LogCardLayout, session: LogSession) -> NSTableRowView {
         let logRow = session.rows[row]
         let view: LogCardRowView
         if let reused = tableView.makeView(withIdentifier: Self.cardRowIdentifier, owner: nil) as? LogCardRowView {
@@ -1208,7 +1229,10 @@ extension LogTableView.Coordinator {
             view = LogCardRowView()
             view.identifier = Self.cardRowIdentifier
         }
-        view.configure(geometry: cardLayout, line: Int(logRow.line), isLastLine: isLastLine(row, logRow, session), isMarker: logRow.isMarker)
+        view.configure(
+            geometry: cardLayout, line: Int(logRow.line), isLastLine: isLastLine(row, logRow, session),
+            isMarker: logRow.isMarker, isFatal: session.isFatalAnchor(logRow.entryID)
+        )
         return view
     }
 
@@ -1389,6 +1413,22 @@ final class BadgeCellView: NSView {
     override func layout() {
         super.layout()
         badge.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(badgeHeight, bounds.height))
+    }
+}
+
+/// A table row that can carry the fatal-signal tint under its cells.
+final class LogRowView: NSTableRowView {
+    static let identifier = NSUserInterfaceItemIdentifier("LogRow")
+
+    var isFatal = false {
+        didSet { if isFatal != oldValue { needsDisplay = true } }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isFatal else { return }
+        LogColors.fatalRowBackground.setFill()
+        bounds.fill(using: .sourceOver)
     }
 }
 

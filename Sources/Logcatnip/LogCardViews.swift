@@ -138,17 +138,19 @@ final class LogCardRowView: NSTableRowView {
     private var line = 0
     private var isLastLine = true
     private var isMarker = false
+    private var isFatal = false
 
     private static let radius: CGFloat = 6
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
-    func configure(geometry: LogCardLayout, line: Int, isLastLine: Bool, isMarker: Bool) {
+    func configure(geometry: LogCardLayout, line: Int, isLastLine: Bool, isMarker: Bool, isFatal: Bool) {
         self.geometry = geometry
         self.line = line
         self.isLastLine = isLastLine
         self.isMarker = isMarker
+        self.isFatal = isFatal
         needsDisplay = true
     }
 
@@ -182,6 +184,7 @@ final class LogCardRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         guard !isMarker else { return }
         draw(fill: .textBackgroundColor, stroke: .separatorColor)
+        if isFatal { draw(fill: LogColors.fatalRowBackground, stroke: .clear) }
     }
 
     override func drawSelection(in dirtyRect: NSRect) {

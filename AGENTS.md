@@ -16,15 +16,22 @@ scripts/build-app.sh                         # build build/Logcatnip.app (releas
 CONFIG=debug scripts/build-app.sh            # debug app bundle
 VERSION=1.2.3 scripts/build-app.sh           # set the bundle version (default: newest vX.Y.Z tag, else 0.0.0)
 UNIVERSAL=1 scripts/build-app.sh             # arm64 + x86_64, as the release workflow builds it
+SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh   # Developer ID + hardened runtime, as releases sign
+VERSION=1.2.3 SIGN_IDENTITY=… NOTARY_PROFILE=… scripts/package-release.sh   # notarized DMG + zip (SKIP_NOTARIZE=1 to try)
+LOGCATNIP_SIGNING_IDENTITY="Developer ID Application: …" swift test   # also test team pinning with a real certificate
 scripts/next-version.sh [--bump auto|patch|minor|major]   # the version the next release would get
 ```
 
 Debug helpers: `LOGCATNIP_DEBUG=1` prints device and session state to stderr every few seconds;
 `LOGCATNIP_FILTER='level:WARN'` sets the filter of new sessions; `LOGCATNIP_FIND='text'` opens the find bar
 with that query (the debug output then includes `find=... check=ok|MISMATCH`, a recount from scratch);
-`LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch. `LOGCATNIP_PERF_TESTS=1 swift test
+`LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch; the debug report then prints each file's
+first and last times, as displayed and as exported. `LOGCATNIP_PERF_TESTS=1 swift test
 --filter FindPerformance` runs the opt-in find timings on 500,000 rows (`--filter WrapPerformance` times the
-line spans). With `LOGCATNIP_DEBUG=1` each session also prints a `table:` line (soft wrap state, the Message
+line spans). `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
+`LOGCATNIP_WIFI_CONNECT=host:port|discovered` and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` drive the
+Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line. With `LOGCATNIP_DEBUG=1` each
+session also prints a `table:` line (soft wrap state, the Message
 column, the selection, `clipped` and `truncated` counts); `LOGCATNIP_WRAP_TOGGLE=<seconds>` toggles soft wrap
 four times and prints it after each (`LOGCATNIP_WRAP_SELECT=middle|end|none|<row>`, `LOGCATNIP_WRAP_RESIZE=<points>`
 and `LOGCATNIP_WRAP_KEYS=1` add a selection, a window resize and the arrow keys), and
@@ -40,6 +47,8 @@ quoted as plist strings: `-defaultViewOptions '"{\"timestampStyle\":\"time\"}"'`
 `LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch and `LOGCATNIP_UPDATE_INSTALL=1` installs what it finds
 without clicking; `LOGCATNIP_UPDATE_FEED=/path/release.json|URL` and `LOGCATNIP_UPDATE_VERSION=0.1.0` point it at a
 local feed and fake the running version. With `LOGCATNIP_DEBUG=1` each step logs an `update:` line.
+The debug report also has a `file:` line per opened file (format, load progress, first process, device) and
+`mainLagMax`, the longest main-thread stall since the last report.
 
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
 `scripts/build-app.sh`, and uploads the zipped app as an artifact. Run all three before you call a change done.
@@ -47,8 +56,12 @@ CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swi
 Releases (`.github/workflows/release.yml`) run on every push to `main`: `scripts/next-version.sh` picks the bump
 from the conventional commits since the last `vX.Y.Z` tag (breaking → major, minor before 1.0; `feat` → minor;
 `fix`/`perf`/`refactor`/`revert` → patch; anything else → no release), then the workflow tests, builds with
-`VERSION`, and publishes a GitHub release with `Logcatnip-X.Y.Z.zip` and its `.sha256`. Tags are the only version
+`VERSION` and the Developer ID from the repository secrets, notarizes with `scripts/package-release.sh`, and
+publishes a GitHub release with `Logcatnip-X.Y.Z.dmg`, `Logcatnip-X.Y.Z.zip` and a `.sha256` for each. The updater
+only reads the zip. Tags are the only version
 record; nothing is committed back. The commit type you choose therefore decides the release, so pick it with care.
+A Developer ID build only accepts updates signed by its own team (`UpdateInstaller.signingTeam`), so never publish
+an ad-hoc signed release once signed ones exist.
 
 ## Requirements
 
@@ -66,16 +79,38 @@ record; nothing is committed back. The commit type you choose therefore decides 
   - `Simctl.swift`, `Simulators.swift`: finding `simctl` without triggering the Xcode install prompt, polling
     booted simulators, and streaming `log stream` from one.
   - `UnifiedLogParser.swift`: `log stream --style ndjson` parsing into `LogEntry`.
-  - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing.
+  - `Wireless.swift`: mDNS service parsing and tracking (`adb mdns`), the QR pairing payload, `adb pair`,
+    `connect` and `disconnect` output, and matching discovered services to devices.
+  - `ScreenCapture.swift`: `screencap` screenshots, and screen recordings: WebM through the emulator console
+    (`adb emu screenrecord`) or MP4 with `screenrecord` on a device, stopped with SIGINT and pulled, with Show
+    Taps restored afterwards.
+  - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing, and the line
+    joining (`RecordMerger`, `LineSplitter`) the chunked reader uses.
+  - `LogcatBriefFormat.swift`: `-v brief`, `-v time` and Firebase `L/Tag(pid): message` lines.
+  - `LogFileFormat.swift`: file format detection, like Android Studio's `getLogcatFileType`.
+  - `LogFileReader.swift`: reads a file in chunks off the main actor and hands it over as events, with
+    progress and cancellation.
+  - `LogcatFile.swift`: Android Studio `.logcat` JSON (device, filter, messages) and `safeGetFilter`.
+  - `Bugreport.swift`: bug report text split into system, event and radio logs, and the `adb bugreport`
+    zip (extracted with `/usr/bin/unzip`).
+  - `LogFileInfo.swift`: device, build and capture time of a saved log, for the status bar.
   - `LogFilter.swift`: the Android Studio filter language (tokenizer, parser, compiled predicates).
+  - `FilterQueryEditor.swift`: structural edits for the context menu and level picker (a new term ANDs with the
+    whole query), and `LogFilter.levelSelection`, the picker's value read from the parsed filter.
   - `ProcessNameResolver.swift`: pid -> process name from `ps` snapshots (and later process start/death
     events), keyed by ingestion order so reused pids and processes that start mid-lookup resolve correctly.
   - `LogEntry.swift`, `LogLevel.swift`, `LogClassifier.swift`: the model, levels, crash and stack trace
     detection.
+  - `LogSignal.swift`, `CrashSignature.swift`: signal rules (crashes, native crashes, ANRs, out of memory, leaks,
+    jank) as data, and the signatures that group identical occurrences.
+  - `SignalIndex.swift`: a session's signal occurrences and groups, kept across appends and front trims, with
+    native crash and ANR bursts collapsed into one occurrence.
   - `LogFinder.swift`: find-in-results queries (plain, regex, whole word) and the rows they match.
   - `FindResults.swift`: matching row indexes kept across appends, front trims and resets, and the
     next/previous jump targets.
-  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find now, the crash navigator later).
+  - `IncrementalRowIndex.swift`: row indexes of the entries a predicate picks (errors) or the caller inserts
+    (signal anchors), kept across appends, front trims and refilters.
+  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find, errors and signals).
   - `MessageLines.swift`: per-line spans and display widths of a message, computed once per row so the
     table sizes wrapped rows and the Message column without touching the text.
   - `ViewportAnchor.swift`: which row to hold still, and where to scroll, when row heights change.
@@ -93,6 +128,8 @@ record; nothing is committed back. The commit type you choose therefore decides 
 - `Sources/Logcatnip/`: the app.
   - `AppModel.swift`: `@MainActor @Observable` root state: adb, devices, sessions.
   - `LogSession.swift`: one logcat stream per session: buffer, filter, pause state.
+  - `FileLoader.swift`: loads one log file into its sessions (one per bug report buffer) and exposes
+    progress and Cancel for the status bar.
   - `LogTableView.swift`: `NSViewRepresentable` around `NSTableView`. The table is AppKit on purpose,
     because SwiftUI lists do not scroll smoothly with hundreds of thousands of rows. Its card layout code
     sits in the `// MARK: Cards` section.
@@ -101,21 +138,35 @@ record; nothing is committed back. The commit type you choose therefore decides 
   - `FindController.swift`, `FindBar.swift`: the find bar, its state, and incremental off-main scans.
   - `ScrollMarkers.swift`: the tick marks drawn over the table's vertical scroller, one layer per kind of
     mark.
+  - `SignalsPopover.swift`: the status bar's crash badge, its popover of signal groups, and the occurrence
+    context menu (`SignalOccurrenceMenu`).
   - `LogColors.swift`: level and per-tag colors, close to Android Studio's, for light and dark mode.
+  - `WirelessModel.swift`, `WirelessConnectView.swift`, `QRCodeImage.swift`: the Connect over Wi-Fi sheet,
+    its QR code, and the sidebar's Discovered list.
+  - `ScreenCaptureController.swift`, `ScreenCaptureViews.swift`: a session's Screenshot and Screen Record
+    buttons, the screenshot preview sheet, the status bar's recording timer, and the save panels.
   - `Settings.swift`, `SettingsView.swift`: `SettingsKey` / `Defaults` (UserDefaults) and the settings UI.
   - `ViewOptionsView.swift`: the Modify View form and sheet, the preset picker and menu items.
   - `Updater.swift`: wires `UpdateController` to the bundle and the `LOGCATNIP_UPDATE_*` hooks, the Software Update
     window and the Check for Updates… command.
-- `Tests/LogcatKitTests/`: Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`). Device tests
+- `Tests/LogcatKitTests/`: Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`). `Fixtures/` holds
+  `-v long -v epoch -v uid` logs in real device wording, loaded with `Bundle.module`. Device tests
   are gated on `LOGCATNIP_DEVICE_TESTS=1`. Update tests never touch the network: `UpdateTestSupport.swift` has a
   `MockURLProtocol` (one host per test, so parallel suites don't collide) and builds signed fake app bundles.
 - `Tests/LogcatnipTests/`: screenshot tests of the app (it `@testable import`s the executable target).
   `Snapshot.swift` renders a SwiftUI view in an offscreen window at 2x and compares it with
   `__Snapshots__/macOS-<major>/<name>.png`; mismatches write `.actual.png` and `.diff.png` files to
   `.build/snapshot-failures/`. `SessionScreenshotTests.swift` holds the fixture log.
+- `scripts/install.sh`: the `curl | bash` installer in the README. It installs the latest (or `LOGCATNIP_VERSION`)
+  release without quarantine, so Gatekeeper doesn't block it (that matters for the ad-hoc releases before 0.4).
+  Keep it working with macOS's bash 3.2 and the release asset names in `release.yml`; CI installs the latest
+  release with it.
 - `scripts/next-version.sh`: the next release version from conventional commits, for the release workflow.
 - `scripts/build-app.sh`: assembles the `.app` bundle and writes `Info.plist` inline (bundle id
-  `studio.greenmist.logcatnip`). Add new bundle resources, such as an app icon, here.
+  `studio.greenmist.logcatnip`). Add new bundle resources, such as an app icon, here. With `SIGN_IDENTITY` it signs
+  with the hardened runtime; if the app ever needs an entitlement, pass `--entitlements` here.
+- `scripts/package-release.sh`: checks a Developer ID build, makes the DMG (app + Applications link), notarizes it
+  with `notarytool`, staples the DMG and the app, and zips the stapled app for the updater.
 - `design/`: the app icon. `render-icons.swift` draws the concepts into `icons/` and the chosen one into
   `AppIcon.png`, which `scripts/build-app.sh` turns into `AppIcon.icns` with `sips` and `iconutil`. To
   change the icon, edit the script, run `swift design/render-icons.swift`, and commit the PNGs.

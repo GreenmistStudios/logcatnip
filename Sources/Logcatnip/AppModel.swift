@@ -101,6 +101,7 @@ final class AppModel {
     private(set) var simulators: [SimulatorDevice] = []
     private(set) var sessions: [LogSession] = []
     var selectedSessionID: LogSession.ID?
+    let wireless = WirelessModel()
 
     @ObservationIgnored private var trackingTask: Task<Void, Never>?
     /// In-flight getprop requests by serial. The token lets a request that was overtaken (the transport went
@@ -109,6 +110,8 @@ final class AppModel {
     @ObservationIgnored private var simulatorTask: Task<Void, Never>?
     @ObservationIgnored private var autoOpenedIdentities: Set<DeviceIdentity> = []
     @ObservationIgnored private var autoOpenedSimulators: Set<String> = []
+    /// The longest the main actor was stuck since the last debug report; see `startDebugReporting`.
+    @ObservationIgnored private var mainLagMax: Duration = .zero
 
     /// Devices grouped by identity, one entry per physical device.
     var deviceGroups: [DeviceGroup] {
@@ -130,6 +133,7 @@ final class AppModel {
         guard trackingTask == nil else { return }
         connectADB()
         connectSimulators()
+        wireless.runLaunchHooks(environment: ProcessInfo.processInfo.environment)
         if ProcessInfo.processInfo.environment["LOGCATNIP_DEBUG"] == "1" {
             startDebugReporting()
         }
@@ -156,6 +160,7 @@ final class AppModel {
         trackingTask = nil
         simulatorTask?.cancel()
         simulatorTask = nil
+        wireless.stop()
         for session in sessions {
             session.stop()
         }
@@ -163,6 +168,17 @@ final class AppModel {
 
     /// Prints session state to stderr every few seconds, for diagnosing the app from a terminal.
     private func startDebugReporting() {
+        // A 50 ms timer on the main actor that notices when it fires late: that delay is how long the main thread
+        // was busy, which is what "the UI stays responsive" means while a big file loads.
+        Task { [weak self] in
+            let clock = ContinuousClock()
+            while let self {
+                let start = clock.now
+                try? await Task.sleep(for: .milliseconds(50))
+                let lag = clock.now - start - .milliseconds(50)
+                if lag > self.mainLagMax { self.mainLagMax = lag }
+            }
+        }
         Task { [weak self] in
             while let self {
                 let devices = self.devices.map {
@@ -172,10 +188,15 @@ final class AppModel {
                 let header = "[logcatnip] devices=\(devices) groups=\(self.deviceGroups.count) simulators=\(simulators) "
                     + "sessions=\(self.sessions.count)\n"
                 FileHandle.standardError.write(Data(header.utf8))
+                let lagMilliseconds = Int(self.mainLagMax.components.seconds * 1000
+                    + self.mainLagMax.components.attoseconds / 1_000_000_000_000_000)
+                FileHandle.standardError.write(Data("[logcatnip] mainLagMax=\(lagMilliseconds)ms\n".utf8))
+                self.mainLagMax = .zero
+                FileHandle.standardError.write(Data("[logcatnip] \(self.wireless.debugSummary)\n".utf8))
                 for session in self.sessions {
                     let stats = session.processNameStats
                     let markers = session.entries.filter { $0.kind == .marker }
-                    let line = "[logcatnip]   \(session.title): status=\(session.status.label) paused=\(session.isPaused) "
+                    let line = "[logcatnip]   \(session.title): status=\(session.status.label) format=\(session.streamsModernFormat ? "modern" : "legacy") paused=\(session.isPaused) "
                         + "follow=\(session.autoScroll) total=\(session.totalCount) visible=\(session.visibleCount) "
                         + "rows=\(session.rows.count) processes=\(stats.running) pending=\(stats.pending) "
                         + "unresolved=\(stats.unresolvable) "
@@ -185,6 +206,7 @@ final class AppModel {
                         + "dups=\(Self.duplicateCount(in: session))\n"
                     FileHandle.standardError.write(Data(line.utf8))
                     FileHandle.standardError.write(Data("[logcatnip]     options: \(session.viewOptions.summary)\n".utf8))
+                    FileHandle.standardError.write(Data("[logcatnip]     \(session.signalDebugSummary())\n".utf8))
                     if session.find.isVisible {
                         FileHandle.standardError.write(Data("[logcatnip]     \(session.find.debugSummary())\n".utf8))
                     }
@@ -192,6 +214,14 @@ final class AppModel {
                         FileHandle.standardError.write(Data("[logcatnip]     table: \(table.debugSummary())\n".utf8))
                         FileHandle.standardError.write(Data("[logcatnip]     \(table.debugViewSummary())\n".utf8))
                     }
+                }
+                for session in self.sessions {
+                    guard let times = Self.fileTimesLine(for: session) else { continue }
+                    FileHandle.standardError.write(Data(times.utf8))
+                }
+                for session in self.sessions {
+                    guard let load = Self.fileLoadLine(for: session) else { continue }
+                    FileHandle.standardError.write(Data(load.utf8))
                 }
                 try? await Task.sleep(for: .seconds(3))
             }
@@ -354,6 +384,37 @@ final class AppModel {
         }
     }
 
+    /// The first and last log times of a file session as the table shows them and as Export writes them, to
+    /// check from a terminal that an import took the right year and that both agree on the milliseconds.
+    private static func fileTimesLine(for session: LogSession) -> String? {
+        guard case .file = session.source,
+              let first = session.entries.first(where: { $0.kind == .log }),
+              let last = session.entries.last(where: { $0.kind == .log })
+        else { return nil }
+        return "[logcatnip]   \(session.title) times: "
+            + "first=\"\(LogcatTime.format(first.timestamp))\" export=\(LogcatTime.formatEpoch(first.timestamp)) "
+            + "last=\"\(LogcatTime.format(last.timestamp))\" export=\(LogcatTime.formatEpoch(last.timestamp))\n"
+    }
+
+    /// How a file session's load is going and what it found: the format, progress, the device and the process name
+    /// of its first entry, to check an import from a terminal.
+    private static func fileLoadLine(for session: LogSession) -> String? {
+        guard case .file = session.source, let loader = session.fileLoader else { return nil }
+        let percent = Int((loader.progress?.fraction ?? 0) * 100)
+        let loadText: String
+        switch loader.state {
+        case .running: loadText = loader.progress?.phase == .extracting ? "extracting" : "running \(percent)%"
+        case .finished: loadText = "done " + String(format: "%.1fs", loader.elapsed ?? 0)
+        case .cancelled: loadText = "stopped \(percent)%"
+        case let .failed(message): loadText = "failed \(message)"
+        }
+        let firstProcess = session.entries.first { $0.kind == .log }.flatMap { session.processName(for: $0) }
+        return "[logcatnip]   \(session.title) file: format=\(loader.format?.rawValue ?? "?") "
+            + "section=\(session.fileSection.rawValue) load=\(loadText) "
+            + "delivered=\(loader.delivered[session.fileSection] ?? 0) firstProcess=\(firstProcess ?? "-") "
+            + "info=\"\(session.fileInfo?.summary ?? "-")\"\n"
+    }
+
     private struct EntryKey: Hashable {
         let timestamp: Double
         let pid: Int32
@@ -381,11 +442,13 @@ final class AppModel {
         let override = UserDefaults.standard.string(forKey: SettingsKey.adbPath)
         guard let adb = ADB.locate(overridePath: override) else {
             self.adb = nil
+            wireless.stop()
             adbError = "adb not found. Install the Android SDK platform-tools or set the adb path in Settings."
             return
         }
         self.adb = adb
         adbError = nil
+        wireless.start(adb: adb, app: self)
         trackingTask = Task { [weak self] in
             for await event in adb.trackDevices() {
                 guard let self else { return }
@@ -640,9 +703,17 @@ final class AppModel {
     }
 
     func openFile(_ url: URL) {
-        let session = LogSession(source: .file(url), model: self)
-        sessions.append(session)
+        let session = addFileSession(url: url, section: .main)
         selectedSessionID = session.id
+        FileLoader(url: url, primary: session, model: self).start()
+    }
+
+    /// A session for a file. Bug reports add one per extra buffer while they load.
+    @discardableResult
+    func addFileSession(url: URL, section: LogFileSection) -> LogSession {
+        let session = LogSession(source: .file(url), adb: adb, model: self)
+        session.fileSection = section
+        sessions.append(session)
         refreshTitles()
         if let initialFilter = ProcessInfo.processInfo.environment["LOGCATNIP_FILTER"] {
             session.filterQuery = initialFilter
@@ -650,11 +721,23 @@ final class AppModel {
         }
         applyDebugView(to: session)
         applyDebugFind(to: session)
-        session.loadFile()
+        return session
+    }
+
+    var hasActiveRecording: Bool { sessions.contains { $0.capture.isRecording } }
+
+    /// Cancels every active recording, for app quit: the recordings stop and Show Taps is restored.
+    /// The task ends when each cancel finishes, so quitting can wait for it.
+    func cancelActiveRecordings() -> Task<Void, Never> {
+        let controllers = sessions.map(\.capture)
+        return Task {
+            for controller in controllers { await controller.cancelRecording() }
+        }
     }
 
     func close(_ session: LogSession) {
         session.stop()
+        session.capture.discard()
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: index)
         if selectedSessionID == session.id {
