@@ -14,6 +14,7 @@ enum SettingsKey {
     static let wrapLines = "wrapLines"
     static let processMarkers = "processMarkers"
     static let recentWifiHosts = "recentWifiHosts"
+    static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
     /// Owned by `UpdateController`, which also reads when it last checked and which version was skipped.
@@ -35,6 +36,7 @@ enum Defaults {
             SettingsKey.processMarkers: ProcessMarkerScope.mine.rawValue,
             SettingsKey.recentWifiHosts: [String](),
             SettingsKey.filterPrecedenceChecked: false,
+            SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
         ])
     }

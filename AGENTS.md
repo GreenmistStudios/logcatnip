@@ -25,13 +25,16 @@ scripts/next-version.sh [--bump auto|patch|minor|major]   # the version the next
 Debug helpers: `LOGCATNIP_DEBUG=1` prints device and session state to stderr every few seconds;
 `LOGCATNIP_FILTER='level:WARN'` sets the filter of new sessions; `LOGCATNIP_FIND='text'` opens the find bar
 with that query (the debug output then includes `find=... check=ok|MISMATCH`, a recount from scratch);
-`LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch. `LOGCATNIP_PERF_TESTS=1 swift test
+`LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch; the debug report then prints each file's
+first and last times, as displayed and as exported. `LOGCATNIP_PERF_TESTS=1 swift test
 --filter FindPerformance` runs the opt-in find timings on 500,000 rows. `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
 `LOGCATNIP_WIFI_CONNECT=host:port|discovered` and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` drive the
 Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line.
 `LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch and `LOGCATNIP_UPDATE_INSTALL=1` installs what it finds
 without clicking; `LOGCATNIP_UPDATE_FEED=/path/release.json|URL` and `LOGCATNIP_UPDATE_VERSION=0.1.0` point it at a
 local feed and fake the running version. With `LOGCATNIP_DEBUG=1` each step logs an `update:` line.
+The debug report also has a `file:` line per opened file (format, load progress, first process, device) and
+`mainLagMax`, the longest main-thread stall since the last report.
 
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
 `scripts/build-app.sh`, and uploads the zipped app as an artifact. Run all three before you call a change done.
@@ -64,7 +67,19 @@ an ad-hoc signed release once signed ones exist.
   - `UnifiedLogParser.swift`: `log stream --style ndjson` parsing into `LogEntry`.
   - `Wireless.swift`: mDNS service parsing and tracking (`adb mdns`), the QR pairing payload, `adb pair`,
     `connect` and `disconnect` output, and matching discovered services to devices.
-  - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing.
+  - `ScreenCapture.swift`: `screencap` screenshots, and screen recordings: WebM through the emulator console
+    (`adb emu screenrecord`) or MP4 with `screenrecord` on a device, stopped with SIGINT and pulled, with Show
+    Taps restored afterwards.
+  - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing, and the line
+    joining (`RecordMerger`, `LineSplitter`) the chunked reader uses.
+  - `LogcatBriefFormat.swift`: `-v brief`, `-v time` and Firebase `L/Tag(pid): message` lines.
+  - `LogFileFormat.swift`: file format detection, like Android Studio's `getLogcatFileType`.
+  - `LogFileReader.swift`: reads a file in chunks off the main actor and hands it over as events, with
+    progress and cancellation.
+  - `LogcatFile.swift`: Android Studio `.logcat` JSON (device, filter, messages) and `safeGetFilter`.
+  - `Bugreport.swift`: bug report text split into system, event and radio logs, and the `adb bugreport`
+    zip (extracted with `/usr/bin/unzip`).
+  - `LogFileInfo.swift`: device, build and capture time of a saved log, for the status bar.
   - `LogFilter.swift`: the Android Studio filter language (tokenizer, parser, compiled predicates).
   - `FilterQueryEditor.swift`: structural edits for the context menu and level picker (a new term ANDs with the
     whole query), and `LogFilter.levelSelection`, the picker's value read from the parsed filter.
@@ -84,7 +99,9 @@ an ad-hoc signed release once signed ones exist.
   - `LogFinder.swift`: find-in-results queries (plain, regex, whole word) and the rows they match.
   - `FindResults.swift`: matching row indexes kept across appends, front trims and resets, and the
     next/previous jump targets.
-  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find now, the crash navigator later).
+  - `IncrementalRowIndex.swift`: row indexes of the entries a predicate picks (errors) or the caller inserts
+    (signal anchors), kept across appends, front trims and refilters.
+  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find, errors and signals).
   - `SoftwareUpdate.swift`: `SemanticVersion`, the GitHub Releases feed, and the updater's download, SHA-256 and
     bundle checks, and the shell that swaps the app after it quits.
   - `UpdateController.swift`: the update flow (check, skip, daily schedule, download, install) as a
@@ -92,14 +109,20 @@ an ad-hoc signed release once signed ones exist.
 - `Sources/Logcatnip/`: the app.
   - `AppModel.swift`: `@MainActor @Observable` root state: adb, devices, sessions.
   - `LogSession.swift`: one logcat stream per session: buffer, filter, pause state.
+  - `FileLoader.swift`: loads one log file into its sessions (one per bug report buffer) and exposes
+    progress and Cancel for the status bar.
   - `LogTableView.swift`: `NSViewRepresentable` around `NSTableView`. The table is AppKit on purpose,
     because SwiftUI lists do not scroll smoothly with hundreds of thousands of rows.
   - `FindController.swift`, `FindBar.swift`: the find bar, its state, and incremental off-main scans.
   - `ScrollMarkers.swift`: the tick marks drawn over the table's vertical scroller, one layer per kind of
     mark.
+  - `SignalsPopover.swift`: the status bar's crash badge, its popover of signal groups, and the occurrence
+    context menu (`SignalOccurrenceMenu`).
   - `LogColors.swift`: level and per-tag colors, close to Android Studio's, for light and dark mode.
   - `WirelessModel.swift`, `WirelessConnectView.swift`, `QRCodeImage.swift`: the Connect over Wi-Fi sheet,
     its QR code, and the sidebar's Discovered list.
+  - `ScreenCaptureController.swift`, `ScreenCaptureViews.swift`: a session's Screenshot and Screen Record
+    buttons, the screenshot preview sheet, the status bar's recording timer, and the save panels.
   - `Settings.swift`, `SettingsView.swift`: `SettingsKey` / `Defaults` (UserDefaults) and the settings UI.
   - `Updater.swift`: wires `UpdateController` to the bundle and the `LOGCATNIP_UPDATE_*` hooks, the Software Update
     window and the Check for Updates… command.
