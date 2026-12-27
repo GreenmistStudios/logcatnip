@@ -5,10 +5,12 @@ import Testing
 /// Talks to a real device. Run with `LOGCATNIP_DEVICE_TESTS=1 swift test` with a device attached.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["LOGCATNIP_DEVICE_TESTS"] == "1"))
 struct DeviceIntegrationTests {
+    /// `ANDROID_SERIAL` picks the device when several are attached, as it does for adb.
     private func firstOnlineSerial(_ adb: ADB) async throws -> String {
         let output = try await adb.run(["devices", "-l"]).output
         let devices = output.split(separator: "\n").dropFirst().compactMap { DeviceDescriptor.parse(line: $0) }
-        return try #require(devices.first(where: \.isOnline)?.serial, "No online device")
+        let wanted = ProcessInfo.processInfo.environment["ANDROID_SERIAL"]
+        return try #require(devices.first { $0.isOnline && (wanted == nil || $0.serial == wanted) }?.serial, "No online device")
     }
 
     @Test func tracksDevices() async throws {
@@ -72,5 +74,41 @@ struct DeviceIntegrationTests {
             Issue.record("expected the session to fail without restarting")
             return
         }
+    }
+
+    @Test func takesAScreenshot() async throws {
+        let adb = try #require(ADB.locate())
+        let serial = try await firstOnlineSerial(adb)
+        let png = try await adb.screenshot(serial: serial)
+        #expect(ScreenCapture.isPNG(png))
+    }
+
+    /// Records a few seconds, emulators as WebM through the console and devices as MP4, and leaves
+    /// `show_touches` as it was.
+    @Test func recordsTheScreen() async throws {
+        let adb = try #require(ADB.locate())
+        let serial = try await firstOnlineSerial(adb)
+        let isEmulator = serial.hasPrefix("emulator-")
+        let showTouchesBefore = try await adb.shell(serial: serial, "settings get system show_touches")
+        let directory = FileManager.default.temporaryDirectory.appending(path: "logcatnip-record-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let recording = try await adb.startScreenRecording(
+            serial: serial, isEmulator: isEmulator, options: ScreenRecordOptions(showTouches: true, timeLimit: 30),
+            directory: directory
+        )
+        #expect(try await adb.shell(serial: serial, "settings get system show_touches").contains("1"))
+        try await Task.sleep(for: .seconds(3))
+        let file = try await recording.stop()
+        let data = try Data(contentsOf: file)
+        #expect(data.count > 1000)
+        if isEmulator {
+            // EBML header.
+            #expect(data.starts(with: [0x1A, 0x45, 0xDF, 0xA3]))
+        } else {
+            #expect(data.dropFirst(4).starts(with: Data("ftyp".utf8)))
+        }
+        #expect(try await adb.shell(serial: serial, "settings get system show_touches") == showTouchesBefore)
+        print("recorded \(data.count) bytes to \(file.lastPathComponent)")
     }
 }
