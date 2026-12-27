@@ -14,11 +14,17 @@ Android Studio's Logcat window.
   logs and resume where they left off when it comes back, even on a new Wi-Fi port, as an emulator on
   another port, or over Wi-Fi after you unplug USB. When both USB and Wi-Fi are connected, logs stream over
   USB.
+- **Wireless debugging.** Devices › + › Connect over Wi-Fi… (⇧⌘N) pairs an Android 11 or later device with a
+  QR code or a pairing code, or connects to `host:port` (recent hosts are remembered). Devices that
+  advertise wireless debugging but aren't connected appear under Discovered with a Connect button. Devices
+  connected by address can be disconnected from their context menu; adb can't disconnect devices it
+  connected over mDNS, so turn off Wireless debugging on the device for those. If `adb server-status` shows
+  `mdns_enabled: false`, the window explains how to turn mDNS on.
 - **Android Studio filter syntax.** `tag:`, `package:`, `process:`, `message:`, `line:`, `level:`, `age:`,
   `is:crash`, `is:stacktrace`, `is:firebase`, `is:<level>`, `name:`, plus `pid:` and `tid:`. Every text key
   supports contains (`key:`), exact (`key=:`), regex (`key~:`) and negation (`-key:`). Combine terms with
   `&`, `|` and parentheses. Spaces have the lowest precedence, and same-key terms are ORed, as in Android
-  Studio.
+  Studio. Logcatnip adds `is:anr`, `is:leak` and `is:jank` for ANRs, leaks and skipped frames.
 - **package:mine.** List your app's packages in Settings.
 - **Fast table.** Hundreds of thousands of entries, level colors, stable per-tag colors, multi-line stack
   traces, column hiding (right-click the header, or View > Modify View…), and follow mode that stops when you
@@ -44,28 +50,64 @@ Android Studio's Logcat window.
   orange, with an "N of M" counter and tick marks on the scroller. Return or ⌘G goes to the next match,
   ⇧Return or ⇧⌘G to the previous (both wrap), ⌘E searches for the selected text or line, and Esc closes the
   bar. ⌘L focuses the filter.
-- **Filter from a line.** Right-click a line to show only or hide its tag, package, PID or TID, or set the
-  minimum level.
-- **Favorites and recents** for filter queries, a match-case toggle, and a minimum-level picker.
-- **Import and export.** Export in `logcat -v long` format. Open long or threadtime (`adb logcat` default,
-  bug report) files, or drop them on the window.
+- **Crash navigator.** Crashes, native crashes, ANRs, leaks, out-of-memory kills and skipped frames are
+  detected as they stream in. The status bar counts them ("2 crashes · 1 ANR · 3 warnings"); click it for
+  the list, grouped by signature with a count, where clicking an occurrence selects it in the log. The
+  scroller marks crashes and ANRs in red, warnings in orange and every error line faintly, and crash rows are
+  tinted. ⌘' and ⇧⌘' go to the next and previous crash or ANR, ⌘] and ⌘[ to the next and previous error.
+  None of these change the filter; occurrences it hides are greyed out in the list.
+- **Filter from a line.** Right-click a line to show only or hide its tag, package, PID or TID, or to show its
+  level and above. The new term applies to the whole query: Show Only replaces the query's top-level terms
+  for that key instead of ORing with them, and a query with a top-level `|` is wrapped in parentheses first.
+- **Favorites and recents** for filter queries, a match-case toggle, and a minimum-level picker that edits
+  the top-level `level:` term and shows Mixed when the level comes from `is:<level>` or from inside a group.
+- **Import and export.** Open Android Studio `.logcat` files (with the filter they were saved with and the
+  device), bug reports from `adb bugreport` (`.zip` or `.txt`; the system, event and radio logs open as
+  separate sessions, with the device and build fingerprint in the status bar), Firebase Crashlytics logs, and
+  threadtime, `-v long`, `-v time` and `-v brief` text. Drop files on the window or use File › Open Log File…
+  (⌘O). Large files load in the background with a progress bar and Cancel; Logcatnip keeps the newest entries
+  up to Settings › Logcat › Keep up to. Export writes `logcat -v long` format. Threadtime and old `-v long`
+  lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
+  after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
 - Pause, clear the view, clear the device buffer (`logcat -c`), and restart logcat.
+- **Screenshots and screen recording**, as in Android Studio's Logcat toolbar. The camera button (⌥⌘S) takes a
+  `screencap` and shows it with Copy and Save…. The record button (⌥⌘R) records up to 3 minutes; press it again,
+  or Stop in the status bar, to save. Emulators record WebM through the emulator console (`adb emu screenrecord`),
+  like Android Studio's emulator recording; devices record MP4 with `screenrecord`. Hold the record button to
+  turn Show Taps on or off; Logcatnip restores the device's own setting afterwards.
+- Android 6.0 and older: their logcat has no `-v epoch` or `-v uid`, so Logcatnip reads device-local times
+  (in the Mac's time zone) and shows no uid. It switches automatically when getprop or logcat reports an old
+  release.
+- If logcat rejects an option, for example an unknown buffer in Settings › Logcat › Buffers, the status bar
+  shows logcat's message. Fix the setting and choose Restart Logcat.
 - **iOS simulators.** Booted simulators (iOS, watchOS, tvOS, visionOS) appear in the sidebar next to Android
   devices. A simulator session streams its unified log with `simctl spawn <udid> log stream`, and uses the
   same table, filters and export. See [iOS simulator logs](#ios-simulator-logs).
 
 ## Install and update
 
-Download `Logcatnip-X.Y.Z.zip` from the [releases page](https://github.com/GreenmistStudios/logcatnip/releases),
-unzip it and move `Logcatnip.app` to Applications. The app is ad-hoc signed, not notarized, so the first time
-macOS blocks it: Control-click the app, choose Open, then Open again (or run
-`xattr -dr com.apple.quarantine /Applications/Logcatnip.app`).
+Download `Logcatnip-X.Y.Z.dmg` from the [releases page](https://github.com/GreenmistStudios/logcatnip/releases),
+open it and drag Logcatnip onto Applications. Releases are signed with a Developer ID and notarized by Apple, so
+macOS opens them without a warning. (Releases before Developer ID signing were ad-hoc signed; if macOS blocks one
+of those, run `xattr -dr com.apple.quarantine /Applications/Logcatnip.app`.)
+
+Or install from Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/GreenmistStudios/logcatnip/main/scripts/install.sh | bash
+```
+
+It downloads the latest release, checks it against the release's SHA-256 and the app's code signature, installs
+it to `/Applications` (or `~/Applications` when that isn't writable) and opens it. Run it again to update.
+`LOGCATNIP_VERSION=X.Y.Z` installs a specific release, `LOGCATNIP_INSTALL_DIR` picks another folder and
+`LOGCATNIP_NO_OPEN=1` skips opening the app. curl doesn't quarantine what it downloads, so this also installs the
+older ad-hoc signed releases without a warning.
 
 Logcatnip checks GitHub Releases once a day (Settings › Updates; Logcatnip › Check for Updates… at any time).
 When there is a newer release it shows the release notes and offers to download it. The download is checked
 against the release's SHA-256, the bundle identifier, the version and the code signature before Install and
-Relaunch swaps it in. Updating in place needs the app in a folder you can write to; when it isn't, the window
-links to the release page instead.
+Relaunch swaps it in. A Developer ID build only installs updates signed by the same team. Updating in place
+needs the app in a folder you can write to; when it isn't, the window links to the release page instead.
 
 ## Requirements
 
@@ -73,6 +115,8 @@ links to the release page instead.
 - Xcode 16 / Swift 6 toolchain to build
 - `adb` from the Android SDK platform-tools. Logcatnip looks in `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`,
   `~/Library/Android/sdk`, Homebrew and `PATH`, or you can set the path in Settings.
+- Wireless pairing needs recent platform-tools with mDNS (`adb mdns check`) and the Mac and device on the
+  same network.
 - Xcode, only for iOS simulator logs. Logcatnip uses `simctl` from the developer directory that
   `xcode-select -p` reports (or `$DEVELOPER_DIR`). Without Xcode, simulators are hidden and Settings says why.
 
@@ -106,6 +150,11 @@ and a diff to `.build/snapshot-failures/`.
 with that query, and `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch. With
 `LOGCATNIP_DEBUG=1` the find bar's state is printed too, including a recount from scratch (`check=ok`).
 `LOGCATNIP_PERF_TESTS=1 swift test --filter FindPerformance` times find on 500,000 rows.
+`LOGCATNIP_WIFI_SHEET=qr|code|ip` opens the Connect over Wi-Fi sheet, `LOGCATNIP_WIFI_CONNECT=host:port|discovered`
+connects, and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` pairs, without clicking.
+For files opened with `LOGCATNIP_OPEN`, `LOGCATNIP_DEBUG=1` also prints each file's first and last times as the
+table shows them and as Export writes them, and a `file:` line per opened file (format, load progress, device).
+The report also shows `mainLagMax`, the longest main-thread stall in the last few seconds.
 `LOGCATNIP_WRAP_TOGGLE=<seconds>` toggles soft wrap four times, that far apart, and prints the table's state
 after each (`LOGCATNIP_WRAP_SELECT=middle|end|none|<row>` picks the row it selects first, `LOGCATNIP_WRAP_RESIZE=<points>`
 resizes the window afterwards, `LOGCATNIP_WRAP_KEYS=1` sends the arrow keys); `LOGCATNIP_SCROLL_BENCH=<pages>`
@@ -120,6 +169,7 @@ entries. With `LOGCATNIP_DEBUG=1` every session prints its options, and its tabl
 column order, the cells on screen and `check=ok`, a comparison of every visible cell with a fresh run of the
 formatter (`MISMATCH` means a cell was not reloaded after an option change, a filter or a trim). To pass JSON
 as a launch argument, quote it as a property-list string: `-defaultViewOptions '"{\"timestampStyle\":\"time\"}"'`.
+
 `LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch, and `LOGCATNIP_UPDATE_INSTALL=1` with it downloads and
 installs what it finds without clicking. `LOGCATNIP_UPDATE_FEED=/path/release.json` (or a URL) reads releases from
 a copy of the GitHub API response instead, and `LOGCATNIP_UPDATE_VERSION=0.1.0` pretends to be that version. With
@@ -137,11 +187,34 @@ commits since the last `vX.Y.Z` tag and picks the bump:
 | `fix:`, `perf:`, `refactor:`, `revert:` | patch |
 | only `docs:`, `chore:`, `ci:`, `test:`, `style:`, `build:` | no release |
 
-The workflow then runs the tests, builds the app with that version, and publishes a GitHub release tagged
-`vX.Y.Z` with `Logcatnip-X.Y.Z.zip`, its `.sha256` and notes generated from the merged pull requests. The tag
-is the only record of the version: nothing is committed back. To force a release, or to cut 1.0, run the
-Release workflow by hand and choose the bump. Local builds take the newest tag as their version (`0.0.0`
-before the first release); set `VERSION=` to override it.
+The workflow then runs the tests, builds the app with that version, signs it with the Developer ID, notarizes
+it, and publishes a GitHub release tagged `vX.Y.Z` with `Logcatnip-X.Y.Z.dmg` (the installer),
+`Logcatnip-X.Y.Z.zip` (what the updater downloads), a `.sha256` for each and notes generated from the merged
+pull requests. The tag is the only record of the version: nothing is committed back. To force a release, or to
+cut 1.0, run the Release workflow by hand and choose the bump. Local builds take the newest tag as their version
+(`0.0.0` before the first release); set `VERSION=` to override it.
+
+### Signing releases
+
+The release workflow needs five repository secrets (Settings › Secrets and variables › Actions). It fails
+rather than publish an unsigned release, because signed copies refuse updates from another team.
+
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_P12` | The Developer ID Application certificate and its private key: in Keychain Access, select the certificate, File › Export Items… as `.p12`, then `base64 -i cert.p12 \| pbcopy` |
+| `DEVELOPER_ID_P12_PASSWORD` | The password you gave the `.p12` |
+| `NOTARY_KEY_P8` | An App Store Connect API key (Users and Access › Integrations › Team Keys, Developer access): `base64 -i AuthKey_XXXX.p8 \| pbcopy` |
+| `NOTARY_KEY_ID` | That key's ID |
+| `NOTARY_ISSUER` | The Issuer ID shown above the keys |
+
+To build and notarize a release locally, store notarization credentials once with
+`xcrun notarytool store-credentials logcatnip`, then:
+
+```sh
+ID="Developer ID Application: Name (TEAMID)"
+UNIVERSAL=1 VERSION=1.2.3 SIGN_IDENTITY="$ID" scripts/build-app.sh
+VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-release.sh
+```
 
 ## Filter reference
 
@@ -157,6 +230,9 @@ before the first release); set `VERSION=` to override it.
 | `level:WARN` | WARN and above (`V D I W E A` work too) |
 | `age:30s`, `age:5m`, `age:2h`, `age:1d` | recent entries only |
 | `is:crash`, `is:stacktrace` | crashes and ANRs; entries containing stack frames |
+| `is:anr` | ANR reports and the input dispatch timeouts that precede them |
+| `is:leak` | LeakCanary leaks, StrictMode leak violations, leaked windows, receivers and service connections |
+| `is:jank` | 30+ skipped frames, `Davey!` frames, other StrictMode violations, long monitor contention |
 | `is:error` (any level name) | exactly that level (`level:` is that level and above) |
 | `is:firebase` | Firebase SDK tags (`FA`, `FirebaseMessaging`, …) |
 | `pid:1234`, `tid:5678` | process or thread id |
@@ -198,11 +274,15 @@ device's unified log.
 
 ## Layout
 
-- `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, unified log NDJSON), the filter language,
-  find, adb (device tracking, logcat streaming, process names) and simctl (simulators, `log stream`). No UI
+- `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading saved
+  logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter language,
+  find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery, screenshots
+  and screen recording) and
+  simctl (simulators, `log stream`). No UI
   dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
-- `scripts/`: `build-app.sh` builds the app bundle; `next-version.sh` picks the next release version.
+- `scripts/`: `build-app.sh` builds the app bundle; `package-release.sh` makes the notarized DMG and zip;
+  `next-version.sh` picks the next release version.
 - `Tests/LogcatKitTests`: unit tests, plus opt-in device tests.
 - `Tests/LogcatnipTests`: screenshot tests of the app's views.
 
