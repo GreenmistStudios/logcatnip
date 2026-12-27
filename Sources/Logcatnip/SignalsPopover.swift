@@ -173,7 +173,7 @@ struct SignalsPopover: View {
 }
 
 /// The actions on one occurrence, shown when it's right-clicked in the popover (and on a group, for its
-/// newest occurrence). Open Top Frame… goes here.
+/// newest occurrence). Copy Crash Report and Open Top Frame… go here.
 struct SignalOccurrenceMenu: View {
     let session: LogSession
     let occurrence: SignalOccurrence

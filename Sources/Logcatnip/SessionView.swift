@@ -11,6 +11,7 @@ struct SessionView: View {
         SessionContent(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
             .focusedSceneValue(\.session, session)
             .toolbar { SessionToolbar(session: session, showDate: $showDate, wrapLines: $wrapLines) }
+            .modifier(ScreenCapturePresenter(capture: session.capture))
     }
 }
 
@@ -82,6 +83,10 @@ private struct SessionToolbar: ToolbarContent {
                     Label("Restart", systemImage: "arrow.clockwise")
                 }
                 .help("Restart \(session.streamName) (⌘R)")
+            }
+
+            if session.serial != nil {
+                ScreenCaptureButtons(capture: session.capture)
             }
 
             Menu {
@@ -274,11 +279,27 @@ struct StatusBar: View {
             } else if let name = session.filter.name {
                 Label(name, systemImage: "line.3.horizontal.decrease")
                     .foregroundStyle(.secondary)
+            } else if let info = session.fileInfo, !info.summary.isEmpty {
+                Text(info.summary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(info.details)
             }
             if !session.signalSummary.isEmpty {
                 SignalsBadge(session: session)
             }
             Spacer()
+            if case let .recording(startedAt, _) = session.capture.recordingState {
+                TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                    RecordingIndicator(elapsed: context.date.timeIntervalSince(startedAt)) {
+                        session.capture.stopRecording()
+                    }
+                }
+            } else if session.capture.recordingState == .finishing {
+                Text("Saving recording…")
+                    .foregroundStyle(.secondary)
+            }
             if session.isPaused {
                 Label("Paused", systemImage: "pause.circle.fill")
                     .foregroundStyle(.orange)
@@ -286,8 +307,7 @@ struct StatusBar: View {
                 Text("Not following")
                     .foregroundStyle(.secondary)
             }
-            Text(session.status.label)
-                .foregroundStyle(statusColor)
+            statusText
             Text(countText)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -295,6 +315,33 @@ struct StatusBar: View {
         .font(.caption)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+    }
+
+    /// The status, or while a file loads, how far it has got, with a progress bar and Cancel for big files.
+    @ViewBuilder
+    private var statusText: some View {
+        if let loader = session.fileLoader, loader.state == .running {
+            if loader.showsProgress {
+                ProgressView(value: loader.progress?.fraction)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .frame(width: 120)
+                Button("Cancel") { loader.cancel() }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            }
+            Text(loadingText(loader.progress))
+                .foregroundStyle(.secondary)
+        } else {
+            Text(session.status.label)
+                .foregroundStyle(statusColor)
+        }
+    }
+
+    private func loadingText(_ progress: LogFileProgress?) -> String {
+        if progress?.phase == .extracting { return "Extracting…" }
+        guard let fraction = progress?.fraction else { return "Loading…" }
+        return "Loading… \(Int(fraction * 100))%"
     }
 
     private var countText: String {

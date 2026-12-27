@@ -57,7 +57,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationWillTerminate(_ notification: Notification) {
+        // Recording cleanup is async and can't run here; applicationShouldTerminate cancels recordings
+        // first when there are any.
         model?.shutdown()
+    }
+
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Quitting mid-recording would leave Show Taps on and an emulator recording running until its
+        // time limit; cancel() restores the setting and stops the recorder. Best-effort with a five-second
+        // budget, then the app quits either way.
+        guard let model, model.hasActiveRecording else { return .terminateNow }
+        let work = model.cancelActiveRecordings()
+        Task { @MainActor in
+            let timeout = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                work.cancel()
+            }
+            await work.value
+            timeout.cancel()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -132,6 +153,15 @@ struct LogcatCommands: Commands {
             Button(session?.udid != nil ? "Restart Log Stream" : "Restart Logcat") { session?.restart() }
                 .keyboardShortcut("r")
                 .disabled(session?.isStreamSource != true)
+            Divider()
+            Button("Take Screenshot") { session?.capture.takeScreenshot() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(session?.capture.canCapture != true)
+            Button(session?.capture.isRecording == true ? "Stop Screen Recording" : "Start Screen Recording") {
+                session?.capture.toggleRecording()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
+            .disabled(session?.capture.canCapture != true)
             Divider()
             Button("Filter…") { session?.focusFilterRequest += 1 }
                 .keyboardShortcut("l")
