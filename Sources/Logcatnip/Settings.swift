@@ -13,6 +13,7 @@ enum SettingsKey {
     static let showSimulators = "showSimulators"
     static let wrapLines = "wrapLines"
     static let recentWifiHosts = "recentWifiHosts"
+    static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
     static let filterHistoryAutocomplete = "filterHistoryAutocomplete"
@@ -42,6 +43,7 @@ enum Defaults {
             SettingsKey.filterPrecedenceChecked: false,
             SettingsKey.filterHistoryAutocomplete: false,
             SettingsKey.mostRecentlyUsedFilterIsDefault: false,
+            SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
         ])
     }
