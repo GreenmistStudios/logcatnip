@@ -24,7 +24,7 @@ Android Studio's Logcat window.
   `is:crash`, `is:stacktrace`, `is:firebase`, `is:<level>`, `name:`, plus `pid:` and `tid:`. Every text key
   supports contains (`key:`), exact (`key=:`), regex (`key~:`) and negation (`-key:`). Combine terms with
   `&`, `|` and parentheses. Spaces have the lowest precedence, and same-key terms are ORed, as in Android
-  Studio.
+  Studio. Logcatnip adds `is:anr`, `is:leak` and `is:jank` for ANRs, leaks and skipped frames.
 - **package:mine.** List your app's packages in Settings.
 - **Fast table.** Hundreds of thousands of entries, level colors, stable per-tag colors, multi-line stack
   traces, column hiding (right-click the header), and follow mode that stops when you scroll up. Long
@@ -34,9 +34,17 @@ Android Studio's Logcat window.
   orange, with an "N of M" counter and tick marks on the scroller. Return or ⌘G goes to the next match,
   ⇧Return or ⇧⌘G to the previous (both wrap), ⌘E searches for the selected text or line, and Esc closes the
   bar. ⌘L focuses the filter.
-- **Filter from a line.** Right-click a line to show only or hide its tag, package, PID or TID, or set the
-  minimum level.
-- **Favorites and recents** for filter queries, a match-case toggle, and a minimum-level picker.
+- **Crash navigator.** Crashes, native crashes, ANRs, leaks, out-of-memory kills and skipped frames are
+  detected as they stream in. The status bar counts them ("2 crashes · 1 ANR · 3 warnings"); click it for
+  the list, grouped by signature with a count, where clicking an occurrence selects it in the log. The
+  scroller marks crashes and ANRs in red, warnings in orange and every error line faintly, and crash rows are
+  tinted. ⌘' and ⇧⌘' go to the next and previous crash or ANR, ⌘] and ⌘[ to the next and previous error.
+  None of these change the filter; occurrences it hides are greyed out in the list.
+- **Filter from a line.** Right-click a line to show only or hide its tag, package, PID or TID, or to show its
+  level and above. The new term applies to the whole query: Show Only replaces the query's top-level terms
+  for that key instead of ORing with them, and a query with a top-level `|` is wrapped in parentheses first.
+- **Favorites and recents** for filter queries, a match-case toggle, and a minimum-level picker that edits
+  the top-level `level:` term and shows Mixed when the level comes from `is:<level>` or from inside a group.
 - **Import and export.** Open Android Studio `.logcat` files (with the filter they were saved with and the
   device), bug reports from `adb bugreport` (`.zip` or `.txt`; the system, event and radio logs open as
   separate sessions, with the device and build fingerprint in the status bar), Firebase Crashlytics logs, and
@@ -49,6 +57,11 @@ Android Studio's Logcat window.
   lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
   after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
 - Pause, clear the view, clear the device buffer (`logcat -c`), and restart logcat.
+- **Screenshots and screen recording**, as in Android Studio's Logcat toolbar. The camera button (⌥⌘S) takes a
+  `screencap` and shows it with Copy and Save…. The record button (⌥⌘R) records up to 3 minutes; press it again,
+  or Stop in the status bar, to save. Emulators record WebM through the emulator console (`adb emu screenrecord`),
+  like Android Studio's emulator recording; devices record MP4 with `screenrecord`. Hold the record button to
+  turn Show Taps on or off; Logcatnip restores the device's own setting afterwards.
 - Android 6.0 and older: their logcat has no `-v epoch` or `-v uid`, so Logcatnip reads device-local times
   (in the Mac's time zone) and shows no uid. It switches automatically when getprop or logcat reports an old
   release.
@@ -193,6 +206,9 @@ VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-relea
 | `level:WARN` | WARN and above (`V D I W E A` work too) |
 | `age:30s`, `age:5m`, `age:2h`, `age:1d` | recent entries only |
 | `is:crash`, `is:stacktrace` | crashes and ANRs; entries containing stack frames |
+| `is:anr` | ANR reports and the input dispatch timeouts that precede them |
+| `is:leak` | LeakCanary leaks, StrictMode leak violations, leaked windows, receivers and service connections |
+| `is:jank` | 30+ skipped frames, `Davey!` frames, other StrictMode violations, long monitor contention |
 | `is:error` (any level name) | exactly that level (`level:` is that level and above) |
 | `is:firebase` | Firebase SDK tags (`FA`, `FirebaseMessaging`, …) |
 | `pid:1234`, `tid:5678` | process or thread id |
@@ -236,8 +252,8 @@ device's unified log.
 
 - `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading and
   writing saved logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter
-  language, find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery)
-  and simctl (simulators, `log stream`). No UI
+  language, find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery,
+  screenshots and screen recording) and simctl (simulators, `log stream`). No UI
   dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
 - `scripts/`: `build-app.sh` builds the app bundle; `package-release.sh` makes the notarized DMG and zip;

@@ -224,6 +224,7 @@ final class AppModel {
                         + "markers=\(markers.count) lastMarker=\"\(markers.last?.message ?? "-")\" "
                         + "dups=\(Self.duplicateCount(in: session))\n"
                     FileHandle.standardError.write(Data(line.utf8))
+                    FileHandle.standardError.write(Data("[logcatnip]     \(session.signalDebugSummary())\n".utf8))
                     if session.find.isVisible {
                         FileHandle.standardError.write(Data("[logcatnip]     \(session.find.debugSummary())\n".utf8))
                     }
@@ -600,8 +601,20 @@ final class AppModel {
         return session
     }
 
+    var hasActiveRecording: Bool { sessions.contains { $0.capture.isRecording } }
+
+    /// Cancels every active recording, for app quit: the recordings stop and Show Taps is restored.
+    /// The task ends when each cancel finishes, so quitting can wait for it.
+    func cancelActiveRecordings() -> Task<Void, Never> {
+        let controllers = sessions.map(\.capture)
+        return Task {
+            for controller in controllers { await controller.cancelRecording() }
+        }
+    }
+
     func close(_ session: LogSession) {
         session.close()
+        session.capture.discard()
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: index)
         if selectedSessionID == session.id {

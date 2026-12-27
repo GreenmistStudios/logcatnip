@@ -30,6 +30,9 @@ first and last times, as displayed and as exported. `LOGCATNIP_PERF_TESTS=1 swif
 --filter FindPerformance` runs the opt-in find timings on 500,000 rows. `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
 `LOGCATNIP_WIFI_CONNECT=host:port|discovered` and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` drive the
 Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line.
+`LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch and `LOGCATNIP_UPDATE_INSTALL=1` installs what it finds
+without clicking; `LOGCATNIP_UPDATE_FEED=/path/release.json|URL` and `LOGCATNIP_UPDATE_VERSION=0.1.0` point it at a
+local feed and fake the running version. With `LOGCATNIP_DEBUG=1` each step logs an `update:` line.
 The debug report also has a `file:` line per opened file (format, load progress, first process, device) and
 `mainLagMax`, the longest main-thread stall since the last report.
 `LOGCATNIP_SAVE=/path/out.logcat` saves the selected session once after `LOGCATNIP_SAVE_DELAY` seconds (default 5),
@@ -67,6 +70,9 @@ an ad-hoc signed release once signed ones exist.
   - `UnifiedLogParser.swift`: `log stream --style ndjson` parsing into `LogEntry`.
   - `Wireless.swift`: mDNS service parsing and tracking (`adb mdns`), the QR pairing payload, `adb pair`,
     `connect` and `disconnect` output, and matching discovered services to devices.
+  - `ScreenCapture.swift`: `screencap` screenshots, and screen recordings: WebM through the emulator console
+    (`adb emu screenrecord`) or MP4 with `screenrecord` on a device, stopped with SIGINT and pulled, with Show
+    Taps restored afterwards.
   - `LogcatParser.swift`, `LogcatTime.swift`: `logcat -v long` and threadtime parsing, and the line
     joining (`RecordMerger`, `LineSplitter`) the chunked reader uses.
   - `LogcatBriefFormat.swift`: `-v brief`, `-v time` and Firebase `L/Tag(pid): message` lines.
@@ -82,14 +88,22 @@ an ad-hoc signed release once signed ones exist.
     zip (extracted with `/usr/bin/unzip`).
   - `LogFileInfo.swift`: device, build and capture time of a saved log, for the status bar.
   - `LogFilter.swift`: the Android Studio filter language (tokenizer, parser, compiled predicates).
+  - `FilterQueryEditor.swift`: structural edits for the context menu and level picker (a new term ANDs with the
+    whole query), and `LogFilter.levelSelection`, the picker's value read from the parsed filter.
   - `ProcessNameResolver.swift`: pid -> process name from `ps` snapshots (and later process start/death
     events), keyed by ingestion order so reused pids and processes that start mid-lookup resolve correctly.
   - `LogEntry.swift`, `LogLevel.swift`, `LogClassifier.swift`: the model, levels, crash and stack trace
     detection.
+  - `LogSignal.swift`, `CrashSignature.swift`: signal rules (crashes, native crashes, ANRs, out of memory, leaks,
+    jank) as data, and the signatures that group identical occurrences.
+  - `SignalIndex.swift`: a session's signal occurrences and groups, kept across appends and front trims, with
+    native crash and ANR bursts collapsed into one occurrence.
   - `LogFinder.swift`: find-in-results queries (plain, regex, whole word) and the rows they match.
   - `FindResults.swift`: matching row indexes kept across appends, front trims and resets, and the
     next/previous jump targets.
-  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find now, the crash navigator later).
+  - `IncrementalRowIndex.swift`: row indexes of the entries a predicate picks (errors) or the caller inserts
+    (signal anchors), kept across appends, front trims and refilters.
+  - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find, errors and signals).
   - `SoftwareUpdate.swift`: `SemanticVersion`, the GitHub Releases feed, and the updater's download, SHA-256 and
     bundle checks, and the shell that swaps the app after it quits.
   - `UpdateController.swift`: the update flow (check, skip, daily schedule, download, install) as a
@@ -105,13 +119,18 @@ an ad-hoc signed release once signed ones exist.
   - `FindController.swift`, `FindBar.swift`: the find bar, its state, and incremental off-main scans.
   - `ScrollMarkers.swift`: the tick marks drawn over the table's vertical scroller, one layer per kind of
     mark.
+  - `SignalsPopover.swift`: the status bar's crash badge, its popover of signal groups, and the occurrence
+    context menu (`SignalOccurrenceMenu`).
   - `LogColors.swift`: level and per-tag colors, close to Android Studio's, for light and dark mode.
   - `WirelessModel.swift`, `WirelessConnectView.swift`, `QRCodeImage.swift`: the Connect over Wi-Fi sheet,
     its QR code, and the sidebar's Discovered list.
+  - `ScreenCaptureController.swift`, `ScreenCaptureViews.swift`: a session's Screenshot and Screen Record
+    buttons, the screenshot preview sheet, the status bar's recording timer, and the save panels.
   - `Settings.swift`, `SettingsView.swift`: `SettingsKey` / `Defaults` (UserDefaults) and the settings UI.
   - `Updater.swift`: wires `UpdateController` to the bundle and the `LOGCATNIP_UPDATE_*` hooks, the Software Update
     window and the Check for Updates… command.
-- `Tests/LogcatKitTests/`: Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`). Device tests
+- `Tests/LogcatKitTests/`: Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`). `Fixtures/` holds
+  `-v long -v epoch -v uid` logs in real device wording, loaded with `Bundle.module`. Device tests
   are gated on `LOGCATNIP_DEVICE_TESTS=1`. Update tests never touch the network: `UpdateTestSupport.swift` has a
   `MockURLProtocol` (one host per test, so parallel suites don't collide) and builds signed fake app bundles.
 - `Tests/LogcatnipTests/`: screenshot tests of the app (it `@testable import`s the executable target).
