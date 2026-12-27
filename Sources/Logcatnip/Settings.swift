@@ -13,6 +13,7 @@ enum SettingsKey {
     static let showSimulators = "showSimulators"
     static let wrapLines = "wrapLines"
     static let recentWifiHosts = "recentWifiHosts"
+    static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
     /// Lines from the crashing process that Copy Crash Report includes before the crash.
@@ -42,6 +43,7 @@ enum Defaults {
             SettingsKey.logcatBuffers: "",
             SettingsKey.recentWifiHosts: [String](),
             SettingsKey.filterPrecedenceChecked: false,
+            SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
             SettingsKey.crashReportContextLines: crashReportContextLines,
             SettingsKey.editor: Editor.androidStudio.rawValue,
