@@ -37,6 +37,10 @@ Android Studio's Logcat window.
   lines as they stream, then from `ps`, and, for a process that exited before either, from the app that owns
   the entry's uid (`pm list packages -U`, Android 8.0+). Apps that crash at startup, broadcast receivers and
   `:remote` processes still match `package:`. A package found only through the uid is shown dimmed in italics.
+- **Process markers.** `PROCESS STARTED (pid) for package …` and `PROCESS ENDED (pid) for package …` rows show
+  where each run of an app starts and ends, with `(crashed)` or `(force stopped)` when the log says. They come
+  from ActivityManager's lines in the system buffer (one of logcat's default buffers) and, for your packages,
+  from `ps` when those lines are missing. Settings shows them for your packages (the default) or for all apps.
 - **Ignore lists and a default filter.** Right-click a line › Ignore Tag “X” Everywhere or Ignore Package “p”
   Everywhere hides it in every open and future session. The match is exact and case-sensitive, and it applies
   before the query, as in Android Studio. Settings › Filtering lists both and removes entries, and the status bar
@@ -121,6 +125,21 @@ When there is a newer release it shows the release notes and offers to download 
 against the release's SHA-256, the bundle identifier, the version and the code signature before Install and
 Relaunch swaps it in. A Developer ID build only installs updates signed by the same team. Updating in place
 needs the app in a folder you can write to; when it isn't, the window links to the release page instead.
+
+### Test builds
+
+CI builds a universal `Logcatnip.app` for every pull request and every push to `main`, and keeps it for 14 days.
+On a pull request from a branch of this repository, a comment links to the build of the latest commit. Otherwise,
+including pull requests from forks, download it from the Artifacts section of the CI run. To build a branch that
+has no pull request, run the CI workflow by hand. Downloading needs a GitHub login.
+
+Test builds are ad-hoc signed, so unzip, then clear the quarantine flag before opening:
+
+```sh
+xattr -dr com.apple.quarantine ~/Downloads/Logcatnip.app
+```
+
+They share the installed app's settings, so quit that first.
 
 ## Requirements
 
@@ -248,6 +267,9 @@ VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-relea
 
 Unquoted values end at whitespace, `&` or `|` (regex values only at whitespace). Quote values that contain
 them.
+
+Process markers match `package:` (including `package:mine`), `process:` and `pid:` terms; other terms neither
+show nor hide them. Other markers, such as Device disconnected, always show.
 
 ### Precedence
 

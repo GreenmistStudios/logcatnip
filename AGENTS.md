@@ -46,7 +46,8 @@ with `LOGCATNIP_SAVE_FORMAT=logcat|long|threadtime|plainText` and `LOGCATNIP_SAV
 report then has a `save:` line (format, scope, progress, entries, bytes).
 
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
-`scripts/build-app.sh`, and uploads the zipped app as an artifact. Run all three before you call a change done.
+`scripts/build-app.sh` (universal), and uploads the zipped app as an artifact; on pull requests from this
+repository a second job comments the download link. Run all three before you call a change done.
 The Screenshots workflow (`.github/workflows/screenshots.yml`, the `xcode-27` runner) compares the screenshot tests with
 the `macOS-27` references; a mismatch or a missing reference fails it and uploads `screenshot-differences`.
 
@@ -107,7 +108,10 @@ an ad-hoc signed release once signed ones exist.
     so it ends with its owner.
   - `ProcessNameResolver.swift`: pid -> process name from `ps` snapshots (and later process start/death
     events), keyed by ingestion order so reused pids and processes that start mid-lookup resolve correctly.
-  - `ProcessEvents.swift`: ActivityManager `Start proc` lines, which name a pid before `ps` can.
+  - `ProcessEvents.swift`: ActivityManager `Start proc`, `Killing` and `has died` lines, which name a pid
+    before `ps` can and mark where processes end.
+  - `ProcessMarkers.swift`: PROCESS STARTED / ENDED markers: which to insert from ActivityManager events,
+    crash lines and `ps` snapshot diffs, and the marker filter scope.
   - `PackageUIDs.swift`: `pm list packages -U` parsing, uid -> package map and when to refresh it.
   - `LogEntry.swift`, `LogLevel.swift`, `LogClassifier.swift`: the model, levels, crash and stack trace
     detection.
