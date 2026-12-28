@@ -1517,10 +1517,13 @@ final class LogSession: Identifiable {
     }
 
     /// What a `.logcat` records besides the messages, as Android Studio's Save does: the device, the filter as typed,
-    /// and My packages (its "project application ids").
+    /// My packages (its "project application ids") and the ignore lists.
     func saveMetadata() -> LogcatFileMetadata {
-        // Follow-up for the ignore lists: pass them as ignoredTags and ignoredPackages once they exist here.
-        LogcatFileMetadata(device: saveDevice(), filter: filterQuery, projectApplicationIds: Defaults.myPackages.sorted())
+        let ignoreList = ignoreList
+        return LogcatFileMetadata(
+            device: saveDevice(), filter: filterQuery, projectApplicationIds: Defaults.myPackages.sorted(),
+            ignoredTags: ignoreList.tags, ignoredPackages: ignoreList.packages
+        )
     }
 
     private func saveDevice() -> LogcatFileDevice? {
