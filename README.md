@@ -80,8 +80,9 @@ Android Studio's Logcat window.
   threadtime, `-v long`, `-v time` and `-v brief` text. Drop files on the window or use File › Open Log File…
   (⌘O). Large files load in the background with a progress bar and Cancel; Logcatnip keeps the newest entries
   up to Settings › Logcat › Keep up to. File › Save Visible Logs As… (⌘S) and Save All Logs As… (⇧⌘S) save in
-  Android Studio's `.logcat` format, which keeps process names, the device, the filter and My packages and
-  opens in Android Studio; or as `logcat -v long`, threadtime, or plain text as the table shows it. Big saves
+  Android Studio's `.logcat` format, which keeps process names, the device, the filter, My packages and the
+  ignore lists and opens in Android Studio; or as `logcat -v long`, threadtime, or plain text as the table
+  shows it. Big saves
   run in the background with a progress bar and Cancel. Threadtime and old `-v long`
   lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
   after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
