@@ -66,8 +66,9 @@ jobs:
   # Its own job so the one that runs the pull request's code never holds a token that can write.
   comment:
     needs: build-and-test
+    # Also after a failed or cancelled build, so the comment never offers an older commit's build as the PR's.
     # Forks only get a read-only token; their builds are still on the run's page.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -77,17 +78,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RESULT: ${{ needs.build-and-test.result }}
           URL: ${{ needs.build-and-test.outputs.artifact-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           marker='<!-- logcatnip-pr-build -->'
-          body="$(cat <<EOF
+          # The whole list first: in a pipeline into `head`, a failed listing would leave `id` empty and post a duplicate.
+          ids="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")"
+          id="${ids%%$'\n'*}"
+          if [ "$RESULT" = success ]; then
+            [ -n "$URL" ] || { echo "artifact-url output is empty" >&2; exit 1; }
+            body="$(cat <<EOF
           $marker
           ### Test build
 
           **[Download Logcatnip.app]($URL)** for ${HEAD_SHA:0:7} ([CI run]($RUN_URL)). Needs macOS 14 or later and a GitHub login; the link expires after 14 days.
 
-          The build isn't notarized, so clear the quarantine flag before opening it. Quit any installed Logcatnip first: both share the same settings.
+          The build isn't notarized, so clear the quarantine flag before opening it. Quit any installed Logcatnip first: both share the same settings. Delete any older Logcatnip.app in Downloads before you unzip, or the new one gets a different name and \`open\` starts the old build.
 
           \`\`\`sh
           cd ~/Downloads   # unzip first if your browser didn't
@@ -95,9 +103,18 @@ jobs:
           open Logcatnip.app
           \`\`\`
           EOF
-          )"
-          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)"
+            )"
+          else
+            # Without an earlier comment there is no stale link to replace.
+            [ -n "$id" ] || exit 0
+            body="$(cat <<EOF
+          $marker
+          ### Test build
+
+          No build for ${HEAD_SHA:0:7}: the [CI run]($RUN_URL) ended with \`$RESULT\`. A newer push gets a new link once its build passes.
+          EOF
+            )"
+          fi
           if [ -n "$id" ]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
           else
