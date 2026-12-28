@@ -2,7 +2,7 @@ import Foundation
 
 /// A table column. Raw values are stable: they are saved in the default view options.
 public enum LogColumn: String, Codable, CaseIterable, Sendable {
-    case time, pid, tag, package, process, level, message
+    case time, pid, uid, tag, package, process, level, message
 }
 
 public enum TimestampStyle: String, Codable, CaseIterable, Sendable {
@@ -145,9 +145,9 @@ public struct LogViewOptions: Codable, Sendable, Hashable {
         isVisible(.level) || isVisible(.tag) || isVisible(.time)
     }
 
-    /// Whether a card has a last line: it holds the PID/TID, package and process.
+    /// Whether a card has a last line: it holds the PID/TID, UID, package and process.
     public var cardHasFooter: Bool {
-        isVisible(.pid) || isVisible(.package) || isVisible(.process)
+        isVisible(.pid) || isVisible(.uid) || isVisible(.package) || isVisible(.process)
     }
 
     public func isVisible(_ column: LogColumn) -> Bool {

@@ -118,7 +118,7 @@ import Testing
     }
 
     @Test func ignoresUnknownValues() throws {
-        let json = #"{"visibleColumns":["time","uid","tag"],"timestampStyle":"bogus","tagWidth":4}"#
+        let json = #"{"visibleColumns":["time","bogus","tag"],"timestampStyle":"bogus","tagWidth":4}"#
         let options = try JSONDecoder().decode(LogViewOptions.self, from: Data(json.utf8))
         #expect(options.visibleColumns == [.time, .tag, .message])
         #expect(options.timestampStyle == .dateTime)

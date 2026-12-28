@@ -121,6 +121,7 @@ struct ViewOptionsForm: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(!options.isVisible(.pid))
+                Toggle("Show UID", isOn: visible(.uid))
             }
 
             Section("Tag") {
