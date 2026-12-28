@@ -159,7 +159,8 @@ check the image and run again; on CI (`CI` set) it is only recorded. A mismatch 
 and a diff to `.build/snapshot-failures/`.
 
 The Screenshots workflow compares them on macOS 27 for every pull request. There a missing reference fails too, and a
-failed run has the actual images and diffs in its `screenshot-differences` artifact.
+failed run has the actual images and diffs in its `screenshot-differences` artifact. Edges may be one pixel off, because
+macOS point releases draw some symbols slightly differently.
 
 `LOGCATNIP_DEBUG=1 swift run Logcatnip` prints device and session state to stderr every few seconds.
 `LOGCATNIP_COMPLETE='tag:Net'` (with `LOGCATNIP_DEBUG=1`) also prints the suggestions for that query.
