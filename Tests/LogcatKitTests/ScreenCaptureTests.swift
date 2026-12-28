@@ -72,3 +72,39 @@ import Testing
         #expect(ScreenCapture.keepIfWritten(written) == written)
     }
 }
+
+/// Runs a recording against a script that imitates adb, so the `show_touches` writes can be checked without a device.
+@Suite struct ScreenRecordShowTouchesTests {
+    static let script = """
+    #!/bin/sh
+    echo "$*" >> "$(dirname "$0")/calls.log"
+    case "$*" in
+    *"settings get system show_touches"*) echo 1 ;;
+    esac
+    exit 0
+    """
+
+    @Test func optionOffTurnsShowTouchesOffAndRestoresIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("adb")
+        try Self.script.write(to: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
+        let adb = ADB(executable: path)
+
+        let recording = try await adb.startScreenRecording(
+            serial: "emulator-5554", isEmulator: true, options: ScreenRecordOptions(showTouches: false),
+            directory: directory.appendingPathComponent("out")
+        )
+        await recording.cancel()
+
+        let calls = try String(contentsOf: directory.appendingPathComponent("calls.log"), encoding: .utf8)
+            .split(separator: "\n").filter { $0.contains("show_touches") }
+        #expect(calls == [
+            "-s emulator-5554 shell settings get system show_touches",
+            "-s emulator-5554 shell settings put system show_touches 0",
+            "-s emulator-5554 shell settings put system show_touches '1'",
+        ])
+    }
+}
