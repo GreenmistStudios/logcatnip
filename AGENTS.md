@@ -41,6 +41,9 @@ closes every session (both counted from launch); each session line shows `ageRef
 `age refresh ended (<reason>)` line is printed when a session's `age:` refresh stops.
 The debug report also has a `file:` line per opened file (format, load progress, first process, device) and
 `mainLagMax`, the longest main-thread stall since the last report.
+`LOGCATNIP_SAVE=/path/out.logcat` saves the selected session once after `LOGCATNIP_SAVE_DELAY` seconds (default 5),
+with `LOGCATNIP_SAVE_FORMAT=logcat|long|threadtime|plainText` and `LOGCATNIP_SAVE_SCOPE=all|visible`; the debug
+report then has a `save:` line (format, scope, progress, entries, bytes).
 
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
 `scripts/build-app.sh`, and uploads the zipped app as an artifact. Run all three before you call a change done.
@@ -83,6 +86,10 @@ an ad-hoc signed release once signed ones exist.
   - `LogFileReader.swift`: reads a file in chunks off the main actor and hands it over as events, with
     progress and cancellation.
   - `LogcatFile.swift`: Android Studio `.logcat` JSON (device, filter, messages) and `safeGetFilter`.
+  - `LogcatFileWriter.swift`: Gson-exact `.logcat` writing, device descriptions for saving, AVD lookup. Its
+    tests compare against files Android Studio itself wrote.
+  - `LogSaveFormat.swift`: the save formats, threadtime and plain text lines, suggested file names.
+  - `LogFileWriter.swift`: streaming save off the main actor with progress and cancellation.
   - `Bugreport.swift`: bug report text split into system, event and radio logs, and the `adb bugreport`
     zip (extracted with `/usr/bin/unzip`).
   - `LogFileInfo.swift`: device, build and capture time of a saved log, for the status bar.
@@ -121,6 +128,7 @@ an ad-hoc signed release once signed ones exist.
     the failing token and drives completion from the keyboard. `CompletionPanel.swift` is its suggestion popup.
   - `FileLoader.swift`: loads one log file into its sessions (one per bug report buffer) and exposes
     progress and Cancel for the status bar.
+  - `FileSaver.swift`: one save of a session to a file, with the same progress and Cancel.
   - `LogTableView.swift`: `NSViewRepresentable` around `NSTableView`. The table is AppKit on purpose,
     because SwiftUI lists do not scroll smoothly with hundreds of thousands of rows.
   - `FindController.swift`, `FindBar.swift`: the find bar, its state, and incremental off-main scans.
