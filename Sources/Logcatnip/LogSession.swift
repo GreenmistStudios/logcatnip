@@ -283,6 +283,9 @@ final class LogSession: Identifiable {
         UserDefaults.standard.set(on, forKey: SettingsKey.wrapLines)
     }
 
+    /// Open in Editor, shared by every session.
+    var sourceOpener: SourceOpener? { model?.sourceOpener }
+
     /// Id of the oldest entry still in the buffer. Entries are indexed by `id - firstEntryID`.
     var firstEntryID: Int { firstID }
 

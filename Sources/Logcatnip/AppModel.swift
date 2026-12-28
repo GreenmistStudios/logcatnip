@@ -104,6 +104,7 @@ final class AppModel {
     /// Tags and packages hidden in every session. Exposed with their order so exports can describe what was hidden.
     private(set) var ignoreList = Defaults.ignoreList
     let wireless = WirelessModel()
+    let sourceOpener = SourceOpener()
 
     @ObservationIgnored private var trackingTask: Task<Void, Never>?
     /// In-flight getprop requests by serial. The token lets a request that was overtaken (the transport went
