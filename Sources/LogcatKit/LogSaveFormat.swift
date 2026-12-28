@@ -91,7 +91,7 @@ extension LogcatThreadtimeFormat {
 /// `--------- <text>`, as in logcat. Multi-line messages keep their newlines.
 public enum LogPlainTextFormat {
     public static func line(for entry: LogEntry, processName: String?, timeZone: TimeZone = .current) -> String {
-        if entry.kind == .marker { return "--------- \(entry.message)" }
+        if entry.isMarker { return "--------- \(entry.message)" }
         let package = processName ?? (entry.pid > 0 ? "pid-\(entry.pid)" : "")
         var line = LogcatTime.format(entry.timestamp, includeDate: true, timeZone: timeZone)
         line += " \(entry.pid)-\(entry.tid)"
