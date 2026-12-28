@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.logcatBuffers) private var logcatBuffers = ""
     @AppStorage(SettingsKey.autoOpenSessions) private var autoOpenSessions = true
     @AppStorage(SettingsKey.processMarkers) private var processMarkers = ProcessMarkerScope.mine.rawValue
+    @AppStorage(SettingsKey.filterHistoryAutocomplete) private var filterHistoryAutocomplete = false
     @AppStorage(SettingsKey.showSimulators) private var showSimulators = true
     @AppStorage(SettingsKey.checkForUpdates) private var checkForUpdates = true
 
@@ -61,6 +62,10 @@ struct SettingsView: View {
                     Text("All apps").tag(ProcessMarkerScope.all.rawValue)
                 }
                 Text("PROCESS STARTED and PROCESS ENDED rows. My packages only shows none until you list your packages.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Include filter history in autocomplete", isOn: $filterHistoryAutocomplete)
+                Text("Suggests favorite and recent filters while you type, like Android Studio's \"Add filters from history to autocomplete\".")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
