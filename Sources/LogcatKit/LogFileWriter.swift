@@ -48,8 +48,8 @@ public struct LogSaveRequest: Sendable {
         } else {
             selected = entries
         }
-        if !format.includesMarkers, selected.contains(where: { $0.kind == .marker }) {
-            selected.removeAll { $0.kind == .marker }
+        if !format.includesMarkers, selected.contains(where: \.isMarker) {
+            selected.removeAll(where: \.isMarker)
         }
         return selected
     }

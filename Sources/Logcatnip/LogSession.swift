@@ -165,8 +165,29 @@ final class LogSession: Identifiable {
 
     @ObservationIgnored private var processRefreshInFlight = false
     @ObservationIgnored private var processRefreshQueued = false
+    @ObservationIgnored private var processRefreshForced = false
     @ObservationIgnored private var lastProcessRefresh = Date.distantPast
     @ObservationIgnored private var processResolver = ProcessNameResolver()
+    /// How many `ps` lookups this session ran. For debug output.
+    @ObservationIgnored private(set) var processLookupCount = 0
+
+    @ObservationIgnored private var packageTracker = PackageUIDTracker()
+    @ObservationIgnored private var packageRefreshInFlight = false
+    @ObservationIgnored private var packageRefreshQueued = false
+    @ObservationIgnored private var packageRefreshForced = false
+    @ObservationIgnored private var packageRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPackageRefresh = Date.distantPast
+    /// How many `pm list packages` reads this session ran. For debug output.
+    @ObservationIgnored private(set) var packageLookupCount = 0
+
+    @ObservationIgnored private var markerTracker = ProcessMarkerTracker()
+    /// How many process markers this session inserted. For debug output.
+    @ObservationIgnored private(set) var processMarkerCount = 0
+    private static let debugMarkers = ProcessInfo.processInfo.environment["LOGCATNIP_DEBUG"] == "1"
+
+    /// How long a new pid waits for ActivityManager's `Start proc` line before `ps` is asked about it, so
+    /// processes announced in the stream never cost a `ps`.
+    private static let processStartGrace = 0.3
     /// `dumpsys package` results by package (a nil version when the device doesn't have it), so repeated copies
     /// don't wait on adb. They expire after `appVersionLifetime` and on clear, since the app may be reinstalled.
     @ObservationIgnored private var appVersions: [String: (version: AppVersion?, fetched: ContinuousClock.Instant)] = [:]
@@ -273,6 +294,19 @@ final class LogSession: Identifiable {
     /// How many pids the resolver knows, is waiting on, or gave up on. For debug output.
     var processNameStats: ProcessNameResolver.Stats { processResolver.stats }
 
+    /// The package for an entry: its process name's, else the packages that own its uid.
+    func resolvedPackage(for entry: LogEntry) -> ResolvedPackage? {
+        packageTracker.map.resolvedPackage(for: entry)
+    }
+
+    /// The owners of the entry's uid, without building a `ResolvedPackage`, for the table's per-row path.
+    func packageOwner(for entry: LogEntry) -> PackageUIDMap.Owner? {
+        packageTracker.map.owner(for: entry)
+    }
+
+    /// How many app ids have a known owner. For debug output.
+    var packageOwnerCount: Int { packageTracker.map.count }
+
     // MARK: Streaming
 
     func start() {
@@ -295,7 +329,10 @@ final class LogSession: Identifiable {
         status = .starting
         let token = UUID()
         streamToken = token
-        requestProcessNames()
+        requestProcessNames(force: true)
+        cancelScheduledPackageRefresh()
+        packageTracker.reset()
+        requestPackages(force: true)
 
         streamTask = Task { [weak self] in
             var receivedAny = false
@@ -320,6 +357,7 @@ final class LogSession: Identifiable {
         // Closing the Events or Radio session of a bug report shouldn't abandon the system log still loading.
         if fileSection == .main { fileLoader?.cancel() }
         streamToken = nil
+        cancelScheduledPackageRefresh()
         streamTask?.cancel()
         streamTask = nil
         stopAgeRefresh()
@@ -333,6 +371,9 @@ final class LogSession: Identifiable {
         clear()
         resumeAfter = nil
         lastTimestamp = nil
+        // The buffer is replayed from the start, so the tracker must not remember the previous replay.
+        markerTracker = ProcessMarkerTracker()
+        processMarkerCount = 0
         legacyFormatDetected = false
         restartAttempts = 0
         start()
@@ -343,6 +384,7 @@ final class LogSession: Identifiable {
     func deviceWentOffline() {
         guard isStreamSource, status != .disconnected, status != .stopped else { return }
         streamToken = nil
+        cancelScheduledPackageRefresh()
         streamTask?.cancel()
         status = .disconnected
         appendMarker(disconnectedText)
@@ -480,25 +522,89 @@ final class LogSession: Identifiable {
     private func ingest(_ batch: [LogEntry]) {
         let now = ProcessInfo.processInfo.systemUptime
         let start = entries.count
+        var named = ProcessNameResolver.Update()
+        var events: [Int: ProcessEvent] = [:]
+        for index in batch.indices {
+            if let event = ProcessEvent(batch[index]) { events[index] = event }
+        }
+        let hoisted = events.isEmpty ? [:] : ProcessMarkerTracker.hoistedStarts(in: batch, events: events)
         entries.reserveCapacity(entries.count + batch.count)
-        for var entry in batch {
+        for index in batch.indices {
+            var entry = batch[index]
             if let resumeAfter {
                 if entry.timestamp < resumeAfter { continue }
                 if entry.timestamp == resumeAfter, alreadyHave(entry) { continue }
                 if entry.timestamp > resumeAfter { self.resumeAfter = nil }
             }
+            // The child logs before system_server writes its `Start proc` line; the marker goes above them.
+            if let startIndex = hoisted[index], case let .started(pid, process, uid)? = events[startIndex] {
+                appendProcessMarkers(
+                    markerTracker.started(pid: pid, process: process, uid: uid, seq: nextID), at: entry.timestamp)
+            }
             entry.id = nextID
             nextID += 1
             processResolver.stamp(&entry, now: now)
+            packageTracker.map.stamp(&entry)
+            if entry.processName == nil, let uid = PackageUIDMap.uid(fromLogcat: entry.uid) {
+                packageTracker.note(uid: uid)
+            }
             lastTimestamp = entry.timestamp
             entries.append(entry)
+            markerTracker.note(entry)
+            if let event = events[index] { apply(event, entry: entry, to: &named) }
             noteForCompletion(entry)
         }
+        if !named.isEmpty { applyNameUpdate(named) }
         applySignalChanges(signals.ingest(entries[start...]))
         trimIfNeeded()
         updateSignalSummary()
         if processResolver.needsLookup { requestProcessNames() }
+        if packageTracker.needsRefresh { requestPackages() }
         scheduleFlush()
+    }
+
+    /// Binds pids named by ActivityManager and inserts the process markers they call for. The update fills in
+    /// entries the pid logged before its start line (the child logs a few lines before system_server writes the
+    /// event). Markers follow the line that reported them, after any crash entry that came first.
+    private func apply(_ event: ProcessEvent, entry: LogEntry, to update: inout ProcessNameResolver.Update) {
+        switch event {
+        case let .started(pid, process, uid):
+            update.merge(processResolver.processStarted(pid: pid, name: process, seq: entry.id))
+            if let uid { packageTracker.processStarted(uid: uid, process: process) }
+            // Empty when the marker was already placed above the pid's first lines.
+            appendProcessMarkers(
+                markerTracker.started(pid: pid, process: process, uid: uid, seq: entry.id), at: entry.timestamp)
+        case let .ended(pid, process, reason):
+            processResolver.processEnded(pid: pid, seq: entry.id)
+            if let marker = markerTracker.ended(pid: pid, process: process, reason: reason, seq: entry.id) {
+                appendProcessMarkers([marker], at: entry.timestamp)
+            }
+        }
+    }
+
+    /// Appends marker rows. They are generated for every process; the scope setting only decides which show.
+    private func appendProcessMarkers(_ markers: [ProcessMarkerTracker.Marker], at timestamp: Double) {
+        guard !markers.isEmpty else { return }
+        let context = Self.debugMarkers ? filterContext() : nil
+        for marker in markers {
+            var entry = marker.entry(at: timestamp)
+            entry.id = nextID
+            nextID += 1
+            entries.append(entry)
+            processMarkerCount += 1
+            if let context { debugPrint(marker: entry, context: context) }
+        }
+        scheduleFlush()
+    }
+
+    /// Debug output for `LOGCATNIP_DEBUG=1`: the marker, whether the current filter shows it, and the newest
+    /// earlier entry of the same pid, so ordering against crash entries can be read from a terminal.
+    private func debugPrint(marker: LogEntry, context: FilterContext) {
+        let visible = filter.matches(marker, context: context)
+        let after = entries.suffix(2000).last { $0.kind == .log && $0.pid == marker.pid }
+        let anchor = after.map { "#\($0.id) \($0.tag)/\($0.level.letter)" } ?? "-"
+        let line = "[logcatnip]   \(title): marker #\(marker.id) \"\(marker.message)\" visible=\(visible) after=\(anchor)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     private func alreadyHave(_ entry: LogEntry) -> Bool {
@@ -789,6 +895,8 @@ final class LogSession: Identifiable {
         FilterContext(
             myPackages: Defaults.myPackages,
             now: Date().timeIntervalSince1970,
+            packages: packageTracker.map,
+            processMarkers: Defaults.processMarkerScope,
             ignoreList: ignoreList
         )
     }
@@ -961,26 +1069,38 @@ final class LogSession: Identifiable {
 
     // MARK: Process names
 
-    private func requestProcessNames() {
-        guard let serial, let adb else { return }
+    /// Asks for a `ps` snapshot when entries wait for a name. `force` skips the grace period for a pid that a
+    /// process-start event may still name; lookups are never closer together than 1.5 s.
+    private func requestProcessNames(force: Bool = false) {
+        if force { processRefreshForced = true }
+        guard serial != nil, adb != nil else { return }
         if processRefreshInFlight {
             processRefreshQueued = true
             return
         }
-        let wait = 1.5 - Date().timeIntervalSince(lastProcessRefresh)
-        if wait > 0 {
-            guard !processRefreshQueued else { return }
-            processRefreshQueued = true
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(wait))
-                guard let self else { return }
-                self.processRefreshQueued = false
-                self.requestProcessNames()
-            }
+        guard !processRefreshQueued else { return }
+        let throttle = 1.5 - Date().timeIntervalSince(lastProcessRefresh)
+        let wait = max(throttle, processRefreshForced ? 0 : Self.processStartGrace)
+        guard wait > 0 else {
+            runProcessLookup()
             return
         }
+        processRefreshQueued = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self else { return }
+            self.processRefreshQueued = false
+            // A process-start event may have named the waiting pids in the meantime.
+            if self.processRefreshForced || self.processResolver.needsLookup { self.runProcessLookup() }
+        }
+    }
+
+    private func runProcessLookup() {
+        guard let serial, let adb, !processRefreshInFlight else { return }
+        processRefreshForced = false
         processRefreshInFlight = true
         lastProcessRefresh = Date()
+        processLookupCount += 1
         let lookup = processResolver.beginLookup(seq: nextID)
         Task { [weak self] in
             let names = try? await adb.processes(serial: serial)
@@ -992,17 +1112,110 @@ final class LogSession: Identifiable {
                 self.processResolver.cancelLookup(lookup)
             }
             // After a failure, retry only when asked again, so an unreachable device is not polled.
-            if self.processRefreshQueued || (names != nil && self.processResolver.needsLookup) {
-                self.processRefreshQueued = false
-                self.requestProcessNames()
-            }
+            let again = self.processRefreshQueued || (names != nil && self.processResolver.needsLookup)
+            self.processRefreshQueued = false
+            if again { self.requestProcessNames() }
         }
     }
 
     private func applyProcessNames(_ names: [Int32: String], from lookup: ProcessNameResolver.Lookup) {
-        let update = processResolver.applySnapshot(names, from: lookup, now: ProcessInfo.processInfo.systemUptime)
+        applyNameUpdate(processResolver.applySnapshot(names, from: lookup, now: ProcessInfo.processInfo.systemUptime))
+        // `ps` also lists daemons, so only the user's packages get markers from it.
+        let mine = Defaults.myPackages
+        appendProcessMarkers(
+            markerTracker.applySnapshot(names, lookupStartSeq: lookup.startSeq) { mine.contains($0) },
+            at: lastTimestamp ?? Date().timeIntervalSince1970)
+    }
+
+    /// Stamps names from a snapshot or an event on the entries that waited for them, and refreshes what the
+    /// table shows.
+    private func applyNameUpdate(_ update: ProcessNameResolver.Update) {
         // Cells only change when entries got a name, so skip the refresh otherwise.
         guard update.apply(to: &entries) > 0 else { return }
+        // An in-flight snapshot may already contain these entries even though lastFilteredID has not
+        // advanced. Restart it so its stale names cannot become the final filtering result.
+        guard refilterInFlight || update.assignments.values.contains(where: { $0.firstSeq <= lastFilteredID }) else {
+            return
+        }
+        if filter.dependsOnProcessNames || !ignoreList.packages.isEmpty {
+            refilter()
+        } else {
+            onRowsChanged?(.refreshVisible)
+        }
+    }
+
+    // MARK: Packages by uid
+
+    private func cancelScheduledPackageRefresh() {
+        packageRefreshTask?.cancel()
+        packageRefreshTask = nil
+        packageRefreshQueued = false
+        packageRefreshForced = false
+    }
+
+    /// Reads `pm list packages -U` at stream start, for missing uids and conflicting start identities
+    /// (see `PackageUIDTracker`). Entries whose process was never seen can then
+    /// still be attributed to their app. Lookups are at least 2 s apart.
+    private func requestPackages(force: Bool = false) {
+        guard let serial, adb != nil, let token = streamToken else { return }
+        // `pm list packages -U` needs Android 8.0. Start proc events cover older releases.
+        if let api = model?.device(serial: serial)?.properties?.apiLevel, api < 26 { return }
+        if force { packageRefreshForced = true }
+        guard packageRefreshForced || packageTracker.needsRefresh else { return }
+        if packageRefreshInFlight {
+            packageRefreshQueued = true
+            return
+        }
+        guard !packageRefreshQueued else { return }
+        let wait = 2 - Date().timeIntervalSince(lastPackageRefresh)
+        guard wait > 0 else {
+            runPackageLookup()
+            return
+        }
+        packageRefreshQueued = true
+        packageRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self, self.streamToken == token else { return }
+            self.packageRefreshQueued = false
+            self.packageRefreshTask = nil
+            if self.packageRefreshForced || self.packageTracker.needsRefresh { self.runPackageLookup() }
+        }
+    }
+
+    private func runPackageLookup() {
+        guard let serial, let adb, let token = streamToken, !packageRefreshInFlight else { return }
+        packageRefreshForced = false
+        packageRefreshInFlight = true
+        lastPackageRefresh = Date()
+        packageLookupCount += 1
+        let refresh = packageTracker.beginRefresh()
+        Task { [weak self] in
+            let map = try? await adb.packagesByUID(serial: serial)
+            guard let self else { return }
+            self.packageRefreshInFlight = false
+            guard self.streamToken == token else {
+                self.packageRefreshQueued = false
+                if self.streamToken != nil { self.requestPackages(force: true) }
+                return
+            }
+            // A device with apps never lists none, so an empty list is an error message, not an answer.
+            if let map, map.count > 0 {
+                self.packageTracker.map.stamp(&self.entries)
+                let changed = self.packageTracker.finishRefresh(refresh, with: map)
+                self.packageTracker.map.stamp(&self.entries)
+                if changed { self.packagesChanged() }
+            } else {
+                self.packageTracker.failRefresh(refresh)
+            }
+            if self.packageRefreshQueued || self.packageTracker.needsRefresh {
+                self.packageRefreshQueued = false
+                self.requestPackages()
+            }
+        }
+    }
+
+    /// New owners can change which entries `package:` terms match and what the Package cells show.
+    private func packagesChanged() {
         if filter.dependsOnProcessNames || !ignoreList.packages.isEmpty {
             refilter()
         } else {
