@@ -403,6 +403,14 @@ private func fatalException(pid: Int32) -> LogEntry {
         #expect(try matches("", marker(pid: 1, process: "com.a")))
     }
 
+    @Test func ignoredPackageIgnoresItsMarkers() throws {
+        let context = FilterContext(now: 1_000_100, ignoreList: IgnoreList(packages: ["com.noisy"]))
+        let filter = try LogFilter("")
+        #expect(filter.evaluate(marker(pid: 1, process: "com.noisy:remote"), context: context) == .ignored)
+        #expect(filter.evaluate(marker(pid: 2, process: "com.a"), context: context) == .shown)
+        #expect(try LogFilter("pid:2").evaluate(marker(pid: 1, process: "com.noisy"), context: context) == .filteredOut)
+    }
+
     @Test func otherTermsAreNeutral() throws {
         let entry = marker(pid: 4758, process: lane2)
         for query in [
