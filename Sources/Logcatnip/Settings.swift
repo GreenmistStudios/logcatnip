@@ -17,6 +17,8 @@ enum SettingsKey {
     static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
+    /// Lines from the crashing process that Copy Crash Report includes before the crash.
+    static let crashReportContextLines = "crashReportContextLines"
     static let filterHistoryAutocomplete = "filterHistoryAutocomplete"
     static let ignoredTags = "ignoredTags"
     static let ignoredPackages = "ignoredPackages"
@@ -33,6 +35,7 @@ enum SettingsKey {
 enum Defaults {
     static let maxEntries = 250_000
     static let fontSize = 12.0
+    static let crashReportContextLines = 50
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -49,6 +52,7 @@ enum Defaults {
             SettingsKey.mostRecentlyUsedFilterIsDefault: false,
             SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
+            SettingsKey.crashReportContextLines: crashReportContextLines,
             SettingsKey.saveFormat: LogSaveFormat.logcat.rawValue,
         ])
     }
@@ -65,6 +69,10 @@ enum Defaults {
     static var logcatBuffers: [String] {
         let raw = UserDefaults.standard.string(forKey: SettingsKey.logcatBuffers) ?? ""
         return raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+    }
+
+    static var crashReportContextLinesValue: Int {
+        max(0, UserDefaults.standard.integer(forKey: SettingsKey.crashReportContextLines))
     }
 
     static var maxEntriesValue: Int {

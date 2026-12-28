@@ -62,6 +62,10 @@ Android Studio's Logcat window.
   scroller marks crashes and ANRs in red, warnings in orange and every error line faintly, and crash rows are
   tinted. ⌘' and ⇧⌘' go to the next and previous crash or ANR, ⌘] and ⌘[ to the next and previous error.
   None of these change the filter; occurrences it hides are greyed out in the list.
+- **Copy Crash Report** (⌥⌘C, or right-click a crash line or a list entry) copies Markdown for an issue: the
+  app's installed version, the device and build, and the crashing process's preceding lines (50 by default,
+  set in Settings) with the full stack trace or tombstone in a code block. Leaks, out of memory and jank have
+  the same report as **Copy Report** in their right-click menus.
 - **Filter from a line.** Right-click a line to show only or hide its tag, package, PID or TID, to show its
   level and above, or to ignore its tag or package everywhere. The new term applies to the whole query: Show
   Only replaces the query's top-level terms for that key instead of ORing with them, and a query with a
@@ -228,7 +232,7 @@ VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-relea
 | `line:foo`, `foo`, `"foo bar"` | anywhere in the line |
 | `package:mine` | packages listed in Settings |
 | `level:WARN` | WARN and above (`V D I W E A` work too) |
-| `age:30s`, `age:5m`, `age:2h`, `age:1d` | recent entries only |
+| `age:30s`, `age:5m`, `age:2h`, `age:1d` | recent entries only; older ones drop out within about 5 s |
 | `is:crash`, `is:stacktrace` | crashes and ANRs; entries containing stack frames |
 | `is:anr` | ANR reports and the input dispatch timeouts that precede them |
 | `is:leak` | LeakCanary leaks, StrictMode leak violations, leaked windows, receivers and service connections |
