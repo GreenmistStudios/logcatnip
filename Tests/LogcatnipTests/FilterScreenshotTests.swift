@@ -44,11 +44,11 @@ struct FilterScreenshotTests {
             parent.close()
         }
         let size = panel.frame.size
-        let list = try #require(panel.contentView)
-        panel.contentView = nil
-        // The selection is drawn with a material that is not captured and would black out the first row.
-        let scrollView = try #require(list.subviews.first as? NSScrollView)
-        let table = try #require(scrollView.documentView as? NSTableView)
+        // Only the list: the panel's background and the selection are materials, which render differently from Mac to Mac
+        // or not at all.
+        let list = try #require(panel.contentView?.subviews.first as? NSScrollView)
+        list.removeFromSuperview()
+        let table = try #require(list.documentView as? NSTableView)
         table.selectionHighlightStyle = .none
         try await Snapshot.assertSnapshot(of: HostedView(view: list), named: name, size: size)
     }

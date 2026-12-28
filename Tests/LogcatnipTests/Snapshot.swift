@@ -77,6 +77,9 @@ enum Snapshot {
 
     /// Hosts the view in a borderless offscreen window and draws it into an sRGB bitmap.
     static func render(_ view: some View, size: CGSize, appearance: NSAppearance.Name) async throws -> CGImage {
+        // Without a trackpad macOS shows scroll bars all the time, and they take width from the content. Set before AppKit
+        // reads it, in the test runner's own defaults.
+        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
         _ = NSApplication.shared
         let appearance = try #require(NSAppearance(named: appearance))
         let root = view
@@ -84,7 +87,7 @@ enum Snapshot {
             .background(Color(nsColor: .windowBackgroundColor))
         let hosting = NSHostingView(rootView: root)
         hosting.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(
+        let window = SnapshotWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
@@ -131,6 +134,12 @@ enum Snapshot {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
+}
+
+/// Reports the snapshot scale whatever the screen. SwiftUI draws its text and symbols at the window's scale, so on a 1x
+/// screen, such as a CI runner's, they would be drawn small and scaled up.
+private final class SnapshotWindow: NSWindow {
+    override var backingScaleFactor: CGFloat { Snapshot.scale }
 }
 
 /// RGBA pixels in sRGB, so images compare the same whatever color space they were drawn or saved in.
