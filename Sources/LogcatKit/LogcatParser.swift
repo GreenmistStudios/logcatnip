@@ -109,7 +109,7 @@ public enum LogcatLongFormat {
     }
 
     /// Formats an entry so that ``LogcatLongParser`` reads it back unchanged. The time is rounded like the
-    /// table's, so Export and the table never show different milliseconds.
+    /// table's, so a `logcat -v long` save preserves the milliseconds shown in the table.
     public static func format(_ entry: LogEntry) -> String {
         let time = LogcatTime.formatEpoch(entry.timestamp)
         let uid = entry.uid.map { "\($0): " } ?? ""

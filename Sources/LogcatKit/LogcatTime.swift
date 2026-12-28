@@ -80,8 +80,8 @@ public enum LogcatTime {
         return String(format: "%04d-%02d-%02d ", c.year ?? 0, c.month ?? 0, c.day ?? 0) + time
     }
 
-    /// `sssss.mmm`, the `-v epoch` form Export writes. It shares ``milliseconds(_:)`` with ``format(_:includeDate:timeZone:)``
-    /// rather than using `%.3f`, so a time reads the same in the table and in an exported file.
+    /// The `sssss.mmm` timestamp used in `logcat -v long` saves. Sharing ``milliseconds(_:)`` with
+    /// ``format(_:includeDate:timeZone:)`` keeps saved times in sync with the table.
     public static func formatEpoch(_ timestamp: Double) -> String {
         let (seconds, millis) = split(milliseconds(timestamp))
         return "\(seconds)." + String(format: "%03d", millis)
