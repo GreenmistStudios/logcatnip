@@ -46,7 +46,8 @@ with `LOGCATNIP_SAVE_FORMAT=logcat|long|threadtime|plainText` and `LOGCATNIP_SAV
 report then has a `save:` line (format, scope, progress, entries, bytes).
 
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
-`scripts/build-app.sh`, and uploads the zipped app as an artifact. Run all three before you call a change done.
+`scripts/build-app.sh` (universal), and uploads the zipped app as an artifact; on pull requests from this
+repository a second job comments the download link. Run all three before you call a change done.
 
 Releases (`.github/workflows/release.yml`) run on every push to `main`: `scripts/next-version.sh` picks the bump
 from the conventional commits since the last `vX.Y.Z` tag (breaking → major, minor before 1.0; `feat` → minor;
