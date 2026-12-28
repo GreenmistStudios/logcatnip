@@ -187,6 +187,8 @@ final class AppModel {
 
     /// Prints session state to stderr every few seconds, for diagnosing the app from a terminal.
     private func startDebugReporting() {
+        // `LOGCATNIP_COMPLETE='tag:Net'` also prints the suggestions for that query, with the cursor at its end.
+        let completeQuery = ProcessInfo.processInfo.environment["LOGCATNIP_COMPLETE"]
         // A 50 ms timer on the main actor that notices when it fires late: that delay is how long the main thread
         // was busy, which is what "the UI stays responsive" means while a big file loads.
         Task { [weak self] in
@@ -227,6 +229,14 @@ final class AppModel {
                     FileHandle.standardError.write(Data("[logcatnip]     \(session.signalDebugSummary())\n".utf8))
                     if session.find.isVisible {
                         FileHandle.standardError.write(Data("[logcatnip]     \(session.find.debugSummary())\n".utf8))
+                    }
+                }
+                if let completeQuery {
+                    for session in self.sessions {
+                        let suggestions = session.completionSuggestions(query: completeQuery, cursor: completeQuery.count)
+                        let line = "[logcatnip]   complete \"\(completeQuery)\" tags=\(session.distinctTagCount) -> "
+                            + "\(Array(suggestions.prefix(15).map(\.insertion)))\n"
+                        FileHandle.standardError.write(Data(line.utf8))
                     }
                 }
                 for session in self.sessions {
