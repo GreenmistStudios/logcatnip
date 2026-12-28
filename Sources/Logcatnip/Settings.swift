@@ -18,10 +18,13 @@ enum SettingsKey {
     static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
     static let precedenceChangedFilters = "precedenceChangedFilters"
+    static let filterHistoryAutocomplete = "filterHistoryAutocomplete"
     /// Owned by `UpdateController`, which also reads when it last checked and which version was skipped.
     static let checkForUpdates = UpdateController.Keys.automaticChecks
     /// View options for sessions opened from now on, as `LogViewOptions` JSON. Empty means Standard.
     static let defaultViewOptions = "defaultViewOptions"
+    /// The `LogSaveFormat` the Save panel last used. It has no settings UI: the panel remembers it.
+    static let saveFormat = "saveFormat"
 }
 
 enum Defaults {
@@ -39,8 +42,10 @@ enum Defaults {
             SettingsKey.logcatBuffers: "",
             SettingsKey.recentWifiHosts: [String](),
             SettingsKey.filterPrecedenceChecked: false,
+            SettingsKey.filterHistoryAutocomplete: false,
             SettingsKey.recordShowTouches: true,
             SettingsKey.checkForUpdates: true,
+            SettingsKey.saveFormat: LogSaveFormat.logcat.rawValue,
         ])
     }
 

@@ -25,6 +25,13 @@ Android Studio's Logcat window.
   supports contains (`key:`), exact (`key=:`), regex (`key~:`) and negation (`-key:`). Combine terms with
   `&`, `|` and parentheses. Spaces have the lowest precedence, and same-key terms are ORed, as in Android
   Studio. Logcatnip adds `is:anr`, `is:leak` and `is:jank` for ANRs, leaks and skipped frames.
+- **Autocomplete and highlighting.** The filter field suggests keys, with a description of each, and values for the
+  key at the cursor: this session's tags by frequency, `mine` and seen and running packages, process names, levels,
+  `is:` types, ages, and pids with their process names. Suggestions appear as you type, or press ⌃Space or ⌥Esc
+  anywhere (⌃Space only if macOS is not using it to switch input sources). ↑/↓ choose, Tab or Return accept, Esc
+  closes. Values that need quotes are quoted. Keys, operators, quoted values and regular expressions are colored,
+  and an invalid query underlines the failing part in red with the error as its tooltip. Turn on Settings ›
+  Filtering › Include filter history in autocomplete to also suggest favorite and recent filters.
 - **package:mine.** List your app's packages in Settings.
 - **Fast table.** Hundreds of thousands of entries, level colors, stable per-tag colors, multi-line stack
   traces, column hiding (right-click the header, or View > Modify View…), and follow mode that stops when you
@@ -43,8 +50,8 @@ Android Studio's Logcat window.
   change makes the view Custom, and choosing a preset again restores it. Each session has its own view. New
   sessions start with the default in Settings > Log View, or "Use as Default for New Sessions" in the sheet.
   Copy (⌘C, or Copy in the row menu) uses the format you see: the visible columns in their order, with the
-  chosen timestamp style, one line per entry, every value in full and nothing blanked as repeated. Export
-  stays in `logcat -v long` format.
+  chosen timestamp style, one line per entry, every value in full and nothing blanked as repeated. Save
+  keeps its file formats whatever the view: plain text always uses the Standard columns and timestamp.
 - **Card layout.** View > Card Layout (also in the toolbar's More menu and in Modify View) shows each entry
   as a card, like Wirecat: the level badge and bold tag on the first line with the time on the right, the
   message below (always wrapped, so Soft Wrap is disabled while cards show), and the PID, TID and
@@ -74,8 +81,11 @@ Android Studio's Logcat window.
   separate sessions, with the device and build fingerprint in the status bar), Firebase Crashlytics logs, and
   threadtime, `-v long`, `-v time` and `-v brief` text. Drop files on the window or use File › Open Log File…
   (⌘O). Large files load in the background with a progress bar and Cancel; Logcatnip keeps the newest entries
-  up to Settings › Logcat › Keep up to. Export writes `logcat -v long` format. Threadtime and old `-v long`
-  lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
+  up to Settings › Logcat › Keep up to. File › Save Visible Logs As… (⌘S) and Save All Logs As… (⇧⌘S) save in
+  Android Studio's `.logcat` format, which keeps process names, the device, the filter and My packages and
+  opens in Android Studio; or as `logcat -v long`, threadtime, or plain text (the Standard view's columns,
+  whatever the session shows). Big saves run in the background with a progress bar and Cancel. Threadtime
+  and old `-v long` lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
   after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
 - Pause, clear the view, clear the device buffer (`logcat -c`), and restart logcat.
 - **Screenshots and screen recording**, as in Android Studio's Logcat toolbar. The camera button (⌥⌘S) takes a
@@ -154,6 +164,7 @@ check the image and run again; on CI (`CI` set) it is only recorded. A mismatch 
 and a diff to `.build/snapshot-failures/`.
 
 `LOGCATNIP_DEBUG=1 swift run Logcatnip` prints device and session state to stderr every few seconds.
+`LOGCATNIP_COMPLETE='tag:Net'` (with `LOGCATNIP_DEBUG=1`) also prints the suggestions for that query.
 `LOGCATNIP_FILTER='level:WARN'` sets the filter of new sessions, `LOGCATNIP_FIND='text'` opens the find bar
 with that query, and `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch. With
 `LOGCATNIP_DEBUG=1` the find bar's state is printed too, including a recount from scratch (`check=ok`).
@@ -182,6 +193,9 @@ session prints its options, and its table a `view:` line with the column order, 
 comparison of every visible cell with a fresh run of the formatter, and in cards of every row's height too
 (`MISMATCH` means a cell was not reloaded after an option change, a filter or a trim). To pass JSON as a launch
 argument, quote it as a property-list string: `-defaultViewOptions '"{\"timestampStyle\":\"time\"}"'`.
+`LOGCATNIP_SAVE=/path/out.logcat` saves the selected session once after `LOGCATNIP_SAVE_DELAY` seconds (default 5),
+as `LOGCATNIP_SAVE_FORMAT=logcat|long|threadtime|plainText` and `LOGCATNIP_SAVE_SCOPE=all|visible`; the debug
+report then shows a `save:` line.
 
 `LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch, and `LOGCATNIP_UPDATE_INSTALL=1` with it downloads and
 installs what it finds without clicking. `LOGCATNIP_UPDATE_FEED=/path/release.json` (or a URL) reads releases from
@@ -287,11 +301,10 @@ device's unified log.
 
 ## Layout
 
-- `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading saved
-  logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter language,
-  find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery, screenshots
-  and screen recording) and
-  simctl (simulators, `log stream`). No UI
+- `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading and
+  writing saved logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter
+  language, find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery,
+  screenshots and screen recording) and simctl (simulators, `log stream`). No UI
   dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
 - `scripts/`: `build-app.sh` builds the app bundle; `package-release.sh` makes the notarized DMG and zip;

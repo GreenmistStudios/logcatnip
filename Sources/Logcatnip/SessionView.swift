@@ -98,8 +98,10 @@ private struct SessionToolbar: ToolbarContent {
                     Button("Modify View…") { session.isModifyingView = true }
                 }
                 Divider()
-                Button("Export Visible Logs…") { FilePanels.export(session, visibleOnly: true) }
-                Button("Export All Logs…") { FilePanels.export(session, visibleOnly: false) }
+                Button("Save Visible Logs As…") { FilePanels.save(session, visibleOnly: true) }
+                    .disabled(!session.canSave)
+                Button("Save All Logs As…") { FilePanels.save(session, visibleOnly: false) }
+                    .disabled(!session.canSave)
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
             }
@@ -109,7 +111,6 @@ private struct SessionToolbar: ToolbarContent {
 
 struct FilterBar: View {
     @Bindable var session: LogSession
-    @FocusState private var focused: Bool
     @State private var showingHelp = false
     @State private var libraryVersion = 0
 
@@ -124,23 +125,25 @@ struct FilterBar: View {
             .fixedSize()
             .help("Favorite and recent filters")
 
-            TextField("Filter: tag:MyTag level:WARN package:mine is:crash -tag:Noisy …", text: $session.filterQuery)
-                .textFieldStyle(.plain)
-                .font(.system(.body, design: .monospaced))
-                .focused($focused)
-                .onSubmit {
+            FilterField(
+                text: $session.filterQuery,
+                placeholder: "Filter: tag:MyTag level:WARN package:mine is:crash -tag:Noisy … (⌃Space for suggestions)",
+                focusRequest: session.focusFilterRequest,
+                suggestions: { session.completionSuggestions(query: $0, cursor: $1) },
+                onSubmit: {
                     session.applyFilterNow()
                     FilterLibrary.remember(session.filterQuery)
                     libraryVersion += 1
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(session.filterError == nil ? Color(nsColor: .separatorColor) : .red, lineWidth: 1)
-                )
-                .help(session.filterError?.message ?? "Android Studio logcat query syntax. Click ? for help.")
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(session.filterError == nil ? Color(nsColor: .separatorColor) : .red, lineWidth: 1)
+            )
 
             if !session.filterQuery.isEmpty {
                 Button {
@@ -200,7 +203,6 @@ struct FilterBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .onChange(of: session.focusFilterRequest) { focused = true }
     }
 
     private var isFavorite: Bool {
@@ -323,10 +325,26 @@ struct StatusBar: View {
         .padding(.vertical, 4)
     }
 
-    /// The status, or while a file loads, how far it has got, with a progress bar and Cancel for big files.
+    /// The status, or while a file loads or a save runs, how far it has got, with a progress bar and Cancel for big files.
     @ViewBuilder
     private var statusText: some View {
-        if let loader = session.fileLoader, loader.state == .running {
+        if let saver = session.fileSaver, saver.state == .running {
+            if saver.showsProgress {
+                ProgressView(value: saver.fraction)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .frame(width: 120)
+                Button("Cancel") { saver.cancel() }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            }
+            Text("Saving… \(Int(saver.fraction * 100))%")
+                .foregroundStyle(.secondary)
+        } else if let saver = session.fileSaver, saver.showsSavedNotice {
+            Text("Saved “\(saver.url.lastPathComponent)”")
+                .foregroundStyle(.secondary)
+                .help(saver.url.path)
+        } else if let loader = session.fileLoader, loader.state == .running {
             if loader.showsProgress {
                 ProgressView(value: loader.progress?.fraction)
                     .progressViewStyle(.linear)
@@ -403,6 +421,7 @@ struct FilterHelpView: View {
         ("name:\"My filter\"", "Names the filter"),
         ("foo bar  \"foo bar\"", "Free text anywhere in the line"),
         ("&  |  ( )", "AND, OR and grouping; & binds tighter than |, spaces loosest"),
+        ("⌃Space  ⌥Esc", "Suggest keys and values; ↑↓ choose, Tab or Return accept"),
     ]
 
     var body: some View {

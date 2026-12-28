@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.autoOpenSessions) private var autoOpenSessions = true
     @AppStorage(SettingsKey.defaultViewOptions) private var viewOptionsJSON = ""
     @State private var customizingView = false
+    @AppStorage(SettingsKey.filterHistoryAutocomplete) private var filterHistoryAutocomplete = false
     @AppStorage(SettingsKey.showSimulators) private var showSimulators = true
     @AppStorage(SettingsKey.checkForUpdates) private var checkForUpdates = true
 
@@ -55,6 +56,10 @@ struct SettingsView: View {
             Section("Filtering") {
                 TextField("My packages", text: $myPackages, prompt: Text("com.example.app, com.example.debug"))
                 Text("Used by the package:mine filter. Separate with commas or spaces. When empty, package:mine shows everything.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Include filter history in autocomplete", isOn: $filterHistoryAutocomplete)
+                Text("Suggests favorite and recent filters while you type, like Android Studio's \"Add filters from history to autocomplete\".")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
