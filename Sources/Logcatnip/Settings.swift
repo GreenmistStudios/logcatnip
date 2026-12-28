@@ -14,6 +14,7 @@ enum SettingsKey {
     /// Soft wrap for sessions opened from now on: each session wraps on its own, and the last value chosen
     /// with View > Soft Wrap (or the toolbar button) becomes the next session's starting point.
     static let wrapLines = "wrapLines"
+    static let processMarkers = "processMarkers"
     static let recentWifiHosts = "recentWifiHosts"
     static let recordShowTouches = "recordShowTouches"
     static let filterPrecedenceChecked = "filterPrecedenceChecked"
@@ -55,6 +56,7 @@ enum Defaults {
             SettingsKey.wrapLines: false,
             SettingsKey.defaultViewOptions: "",
             SettingsKey.logcatBuffers: "",
+            SettingsKey.processMarkers: ProcessMarkerScope.mine.rawValue,
             SettingsKey.recentWifiHosts: [String](),
             SettingsKey.filterPrecedenceChecked: false,
             SettingsKey.filterHistoryAutocomplete: false,
@@ -72,6 +74,10 @@ enum Defaults {
     static var myPackages: Set<String> {
         let raw = UserDefaults.standard.string(forKey: SettingsKey.myPackages) ?? ""
         return Set(raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init))
+    }
+
+    static var processMarkerScope: ProcessMarkerScope {
+        ProcessMarkerScope(rawValue: UserDefaults.standard.string(forKey: SettingsKey.processMarkers) ?? "") ?? .mine
     }
 
     static var logcatBuffers: [String] {

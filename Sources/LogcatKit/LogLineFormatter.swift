@@ -59,7 +59,7 @@ public struct LogLineFormatter: Sendable {
         packageOwner: (LogEntry) -> String? = { _ in nil },
         columns: [LogColumn]
     ) -> String {
-        if entry.kind == .marker { return "--------- \(entry.message)" }
+        if entry.isMarker { return "--------- \(entry.message)" }
         var fields: [String] = []
         for column in columns {
             let text = cell(

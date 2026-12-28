@@ -728,13 +728,16 @@ private actor ReadEventBox {
 
     @Test func skipsMarkersExceptInPlainText() async throws {
         let scratch = try SaveScratch()
-        let buffer = [make(0), LogEntry.marker("Device disconnected", at: at(1_794_248_000_100)), make(2)]
+        let process = ProcessMarkerTracker.Marker(pid: 77, process: "com.example.app", uid: nil, marker: .started)
+            .entry(at: at(1_794_248_000_200))
+        let buffer = [make(0), LogEntry.marker("Device disconnected", at: at(1_794_248_000_100)), process, make(2)]
         for format in LogSaveFormat.allCases {
             let name = "out-\(format.rawValue).\(format.fileExtension)"
             let result = try await LogFileWriter().write(LogSaveRequest(format: format, entries: buffer), to: scratch.url.appendingPathComponent(name))
             let text = try scratch.read(name)
             #expect(text.contains("---------") == format.includesMarkers, "\(format)")
-            #expect(result.entries == (format.includesMarkers ? 3 : 2), "\(format)")
+            #expect(text.contains("--------- PROCESS STARTED (77)") == format.includesMarkers, "\(format)")
+            #expect(result.entries == (format.includesMarkers ? 4 : 2), "\(format)")
         }
     }
 
