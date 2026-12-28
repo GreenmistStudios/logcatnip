@@ -33,6 +33,10 @@ Android Studio's Logcat window.
   and an invalid query underlines the failing part in red with the error as its tooltip. Turn on Settings ›
   Filtering › Include filter history in autocomplete to also suggest favorite and recent filters.
 - **package:mine.** List your app's packages in Settings.
+- **Package names for short-lived processes.** Logcatnip names processes from ActivityManager's `Start proc`
+  lines as they stream, then from `ps`, and, for a process that exited before either, from the app that owns
+  the entry's uid (`pm list packages -U`, Android 8.0+). Apps that crash at startup, broadcast receivers and
+  `:remote` processes still match `package:`. A package found only through the uid is shown dimmed in italics.
 - **Ignore lists and a default filter.** Right-click a line › Ignore Tag “X” Everywhere or Ignore Package “p”
   Everywhere hides it in every open and future session. The match is exact and case-sensitive, and it applies
   before the query, as in Android Studio. Settings › Filtering lists both and removes entries, and the status bar
@@ -40,7 +44,8 @@ Android Studio's Logcat window.
   Default filter (`package:mine` when My packages is set, until you change it), or with the most recently used
   filter when that option is on. Opened files start unfiltered.
 - **Fast table.** Hundreds of thousands of entries, level colors, stable per-tag colors, multi-line stack
-  traces, column hiding (right-click the header), and follow mode that stops when you scroll up. Long
+  traces, column hiding (right-click the header; the Process and UID columns start hidden, and the Package
+  column shows the base package of a `:remote` process), and follow mode that stops when you scroll up. Long
   lines scroll horizontally, or turn on Wrap Lines in the toolbar to wrap them to the window width.
 - **Find in results.** ⌘F opens a find bar that searches the tag and message of the rows shown (after the
   filter), with match case, regex and whole word options. Every match is highlighted, the current one in
@@ -220,7 +225,7 @@ VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-relea
 | --- | --- |
 | `tag:foo` / `tag=:foo` / `tag~:fo+` | tag contains / equals / matches regex |
 | `-tag:foo` | negation; works with every key and with free text |
-| `package:com.example` | package (process name before `:`) |
+| `package:com.example` | package (process name before `:`; for a process that was never seen, the packages that own the entry's uid) |
 | `process:com.example:remote` | full process name |
 | `message:timeout` | message text |
 | `line:foo`, `foo`, `"foo bar"` | anywhere in the line |
@@ -300,9 +305,8 @@ device's unified log.
 
 - `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading and
   writing saved logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter
-  language, find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery,
-  screenshots and screen recording) and simctl (simulators, `log stream`). No UI
-  dependencies.
+  language, find, adb (device tracking, logcat streaming, process names, packages, wireless pairing and mDNS
+  discovery, screenshots and screen recording) and simctl (simulators, `log stream`). No UI dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
 - `scripts/`: `build-app.sh` builds the app bundle; `package-release.sh` makes the notarized DMG and zip;
   `next-version.sh` picks the next release version.
