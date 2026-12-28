@@ -39,8 +39,10 @@ Android Studio's Logcat window.
   `:remote` processes still match `package:`. A package found only through the uid is shown dimmed in italics.
 - **Process markers.** `PROCESS STARTED (pid) for package …` and `PROCESS ENDED (pid) for package …` rows show
   where each run of an app starts and ends, with `(crashed)` or `(force stopped)` when the log says. They come
-  from ActivityManager's lines in the system buffer (one of logcat's default buffers) and, for your packages,
-  from `ps` when those lines are missing. Settings shows them for your packages (the default) or for all apps.
+  from ActivityManager's lines in the system buffer (one of logcat's default buffers), from its
+  `am_proc_start`, `am_proc_died` and `am_kill` events when you add `events` to the logcat buffers in Settings,
+  and, for your packages, from `ps` when those are missing. `adb track-jdwp` ends a debuggable app's run as
+  soon as its process goes away. Settings shows them for your packages (the default) or for all apps.
 - **Ignore lists and a default filter.** Right-click a line › Ignore Tag “X” Everywhere or Ignore Package “p”
   Everywhere hides it in every open and future session. The match is exact and case-sensitive, and it applies
   before the query, as in Android Studio. Settings › Filtering lists both and removes entries, and the status bar

@@ -239,6 +239,7 @@ final class AppModel {
                         + "unresolved=\(stats.unresolvable) "
                         + "ps=\(session.processLookupCount) pm=\(session.packageLookupCount) "
                         + "packages=\(session.packageOwnerCount) processMarkers=\(session.processMarkerCount) "
+                        + "jdwp=\(session.jdwpPidCount.map(String.init) ?? "-") "
                         + "filter=\"\(session.filterQuery)\" error=\(session.filterError?.message ?? "-") "
                         + "serial=\(session.serial ?? "-") identity=\(session.identity?.description ?? "-") "
                         + "markers=\(markers.count) lastMarker=\"\(markers.last?.message ?? "-")\" "
