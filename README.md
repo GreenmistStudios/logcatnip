@@ -158,6 +158,9 @@ each major version has its own references. A missing reference is recorded and t
 check the image and run again; on CI (`CI` set) it is only recorded. A mismatch writes the actual image
 and a diff to `.build/snapshot-failures/`.
 
+The Screenshots workflow compares them on macOS 27 for every pull request. There a missing reference fails too, and a
+failed run has the actual images and diffs in its `screenshot-differences` artifact.
+
 `LOGCATNIP_DEBUG=1 swift run Logcatnip` prints device and session state to stderr every few seconds.
 `LOGCATNIP_COMPLETE='tag:Net'` (with `LOGCATNIP_DEBUG=1`) also prints the suggestions for that query.
 `LOGCATNIP_FILTER='level:WARN'` sets the filter of new sessions, `LOGCATNIP_FIND='text'` opens the find bar
