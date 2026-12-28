@@ -90,7 +90,7 @@ private func spans(_ query: String) -> [String] {
     @Test func contextAtEveryPosition() {
         func expect(
             _ query: String, _ cursor: Int, _ kind: FilterCompletionContext.Kind, _ prefix: String, _ replacement: Range<Int>,
-            sourceLocation: SourceLocation = #_sourceLocation
+            sourceLocation: Testing.SourceLocation = #_sourceLocation
         ) {
             let result = context(query, cursor)
             #expect(result.kind == kind, "\(query)@\(cursor)", sourceLocation: sourceLocation)
