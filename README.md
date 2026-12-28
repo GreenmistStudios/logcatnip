@@ -33,6 +33,10 @@ Android Studio's Logcat window.
   and an invalid query underlines the failing part in red with the error as its tooltip. Turn on Settings ›
   Filtering › Include filter history in autocomplete to also suggest favorite and recent filters.
 - **package:mine.** List your app's packages in Settings.
+- **Package names for short-lived processes.** Logcatnip names processes from ActivityManager's `Start proc`
+  lines as they stream, then from `ps`, and, for a process that exited before either, from the app that owns
+  the entry's uid (`pm list packages -U`, Android 8.0+). Apps that crash at startup, broadcast receivers and
+  `:remote` processes still match `package:`. A package found only through the uid is shown dimmed in italics.
 - **Ignore lists and a default filter.** Right-click a line › Ignore Tag “X” Everywhere or Ignore Package “p”
   Everywhere hides it in every open and future session. The match is exact and case-sensitive, and it applies
   before the query, as in Android Studio. Settings › Filtering lists both and removes entries, and the status bar
@@ -41,25 +45,27 @@ Android Studio's Logcat window.
   filter when that option is on. Opened files start unfiltered.
 - **Fast table.** Hundreds of thousands of entries, level colors, stable per-tag colors, multi-line stack
   traces, column hiding (right-click the header, or View > Modify View…), and follow mode that stops when you
-  scroll up. The Package column shows the package; the optional Process column shows the full process name
-  (`com.example.app:remote`). Long lines scroll sideways inside the Message column while Time, PID, Tag,
-  Package, Process and Level stay in place (trackpad, shift and the mouse wheel, the scroller under the
-  Message column, or ←/→ with the table focused; ⌘←/⌘→ jump to either edge), or turn on View > Soft Wrap
-  (⌃⌘L, also in the toolbar) to wrap them inside the Message column. In a window too narrow to leave the
-  Message column 100 points beside the other columns, the whole table scrolls sideways instead. Soft wrap is
-  per session, and a new session starts with the last choice. Lines over 10,000 characters are cut off with an
-  ellipsis when not wrapping; hover for the whole line.
+  scroll up. The Package column shows the package (the base package of a `:remote` process); the optional
+  Process column shows the full process name (`com.example.app:remote`) and the optional UID column the
+  entry's uid. Long lines scroll sideways inside the Message column while Time, PID, UID, Tag, Package,
+  Process and Level stay in place (trackpad, shift and the mouse wheel, the scroller under the Message
+  column, or ←/→ with the table focused; ⌘←/⌘→ jump to either edge), or turn on View > Soft Wrap (⌃⌘L, also
+  in the toolbar) to wrap them inside the Message column. In a window too narrow to leave the Message column
+  100 points beside the other columns, the whole table scrolls sideways instead. Soft wrap is per session,
+  and a new session starts with the last choice. Lines over 10,000 characters are cut off with an ellipsis
+  when not wrapping; hover for the whole line.
 - **View presets.** View > Presets switches a session between **Standard** (date and time, PID-TID, tag,
   package, level, message) and **Compact** (time, tag, level, message). View > Modify View… changes the
   session's view as you watch: the timestamp as date and time, time, epoch seconds, seconds since the
   session's first line (`+12.345s`) or the delta from the previous visible line (`Δ 3 ms`), in local time or
-  UTC; PID or PID-TID; a Process column; the width of the Tag, Package and Process columns (dragging a column
-  edge changes it too); **Hide repeated**, which blanks a tag, package or process equal to the one in the row
+  UTC; PID or PID-TID; UID and Process columns; the width of the Tag, Package and Process columns (dragging
+  a column edge changes it too); **Hide repeated**, which blanks a tag, package or process equal to the one in the row
   above (what is visible, so it stays right after filtering and trimming); and tag colors on or off. Any
   change makes the view Custom, and choosing a preset again restores it. Each session has its own view. New
   sessions start with the default in Settings > Log View, or "Use as Default for New Sessions" in the sheet.
   Copy (⌘C, or Copy in the row menu) uses the format you see: the visible columns in their order, with the
-  chosen timestamp style, one line per entry, every value in full and nothing blanked as repeated. Save
+  chosen timestamp style, one line per entry, every value in full and nothing blanked as repeated. A package
+  found only through the uid is copied and shown in cards as the table shows it. Save
   keeps its file formats whatever the view: plain text always uses the Standard columns and timestamp.
 - **Card layout.** View > Card Layout (also in the toolbar's More menu and in Modify View) shows each entry
   as a card, like Wirecat: the level badge and bold tag on the first line with the time on the right, the
@@ -98,8 +104,8 @@ Android Studio's Logcat window.
   threadtime, `-v long`, `-v time` and `-v brief` text. Drop files on the window or use File › Open Log File…
   (⌘O). Large files load in the background with a progress bar and Cancel; Logcatnip keeps the newest entries
   up to Settings › Logcat › Keep up to. File › Save Visible Logs As… (⌘S) and Save All Logs As… (⇧⌘S) save in
-  Android Studio's `.logcat` format, which keeps process names, the device, the filter and My packages and
-  opens in Android Studio; or as `logcat -v long`, threadtime, or plain text (the Standard view's columns,
+  Android Studio's `.logcat` format, which keeps process names, the device, the filter, My packages and the
+  ignore lists and opens in Android Studio; or as `logcat -v long`, threadtime, or plain text (the Standard view's columns,
   whatever the session shows). Big saves run in the background with a progress bar and Cancel. Threadtime
   and old `-v long` lines have no year, so Logcatnip takes it from the file's modification date, and a time more than a day
   after that date belongs to the year before. Lines that carry a year (`-v year`) keep it.
@@ -271,7 +277,7 @@ VERSION=1.2.3 SIGN_IDENTITY="$ID" NOTARY_PROFILE=logcatnip scripts/package-relea
 | --- | --- |
 | `tag:foo` / `tag=:foo` / `tag~:fo+` | tag contains / equals / matches regex |
 | `-tag:foo` | negation; works with every key and with free text |
-| `package:com.example` | package (process name before `:`) |
+| `package:com.example` | package (process name before `:`; for a process that was never seen, the packages that own the entry's uid) |
 | `process:com.example:remote` | full process name |
 | `message:timeout` | message text |
 | `line:foo`, `foo`, `"foo bar"` | anywhere in the line |
@@ -351,9 +357,8 @@ device's unified log.
 
 - `Sources/LogcatKit`: parsing (`logcat -v long`, threadtime, `-v brief`, unified log NDJSON), reading and
   writing saved logs (Android Studio `.logcat` files, bug reports, chunked and off the main thread), the filter
-  language, find, adb (device tracking, logcat streaming, process names, wireless pairing and mDNS discovery,
-  screenshots and screen recording) and simctl (simulators, `log stream`). No UI
-  dependencies.
+  language, find, adb (device tracking, logcat streaming, process names, packages, wireless pairing and mDNS
+  discovery, screenshots and screen recording) and simctl (simulators, `log stream`). No UI dependencies.
 - `Sources/Logcatnip`: the SwiftUI + AppKit app.
 - `scripts/`: `build-app.sh` builds the app bundle; `package-release.sh` makes the notarized DMG and zip;
   `next-version.sh` picks the next release version.

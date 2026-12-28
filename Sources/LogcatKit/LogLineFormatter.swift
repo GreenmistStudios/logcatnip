@@ -6,7 +6,7 @@ public struct LogCardText: Sendable, Equatable {
     public var level: String?
     public var tag: String?
     public var time: String?
-    /// PID/TID, package and process joined by " · "; empty when none is shown.
+    /// PID/TID, UID, package and process joined by " · "; empty when none is shown.
     public var footer: String
 
     public init(level: String?, tag: String?, time: String?, footer: String) {
@@ -32,15 +32,20 @@ public struct LogLineFormatter: Sendable {
     /// One cell of an entry's first line. `previous` is the entry of the visible row above, nil at the top
     /// (the first row of a trimmed or filtered view has no neighbor, so it shows everything). Repeated tags,
     /// packages and processes come back empty when the options hide them. `.message` is the whole message
-    /// and `.level` the letter. Markers have a time and a message only.
+    /// and `.level` the letter. Markers have a time and a message only. `packageOwner` names the packages that
+    /// own an entry's uid, for the package of a process that was never seen.
     public func text(
         _ column: LogColumn,
         for entry: LogEntry,
         previous: LogEntry?,
         sessionStart: Double?,
-        processName: (LogEntry) -> String?
+        processName: (LogEntry) -> String?,
+        packageOwner: (LogEntry) -> String? = { _ in nil }
     ) -> String {
-        cell(column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName, hidingRepeats: true)
+        cell(
+            column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName,
+            packageOwner: packageOwner, hidingRepeats: true
+        )
     }
 
     /// One copied line: `columns` (the visible ones, in table order) joined by single spaces, empty fields
@@ -51,12 +56,16 @@ public struct LogLineFormatter: Sendable {
         previous: LogEntry?,
         sessionStart: Double?,
         processName: (LogEntry) -> String?,
+        packageOwner: (LogEntry) -> String? = { _ in nil },
         columns: [LogColumn]
     ) -> String {
         if entry.kind == .marker { return "--------- \(entry.message)" }
         var fields: [String] = []
         for column in columns {
-            let text = cell(column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName, hidingRepeats: false)
+            let text = cell(
+                column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName,
+                packageOwner: packageOwner, hidingRepeats: false
+            )
             if !text.isEmpty { fields.append(text) }
         }
         return fields.joined(separator: " ")
@@ -70,11 +79,15 @@ public struct LogLineFormatter: Sendable {
         for entry: LogEntry,
         previous: LogEntry?,
         sessionStart: Double?,
-        processName: (LogEntry) -> String?
+        processName: (LogEntry) -> String?,
+        packageOwner: (LogEntry) -> String? = { _ in nil }
     ) -> LogCardText {
         func field(_ column: LogColumn) -> String? {
             options.isVisible(column)
-                ? cell(column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName, hidingRepeats: false)
+                ? cell(
+                    column, for: entry, previous: previous, sessionStart: sessionStart, processName: processName,
+                    packageOwner: packageOwner, hidingRepeats: false
+                )
                 : nil
         }
         let time = field(.time)
@@ -83,6 +96,9 @@ public struct LogLineFormatter: Sendable {
         var parts: [String] = []
         if options.isVisible(.pid) {
             parts.append(options.pidStyle == .pid ? "PID \(entry.pid)" : "PID \(entry.pid) · TID \(entry.tid)")
+        }
+        if let uid = field(.uid), !uid.isEmpty {
+            parts.append("UID \(uid)")
         }
         var packageShown: String?
         if let package = field(.package), !package.isEmpty {
@@ -95,9 +111,11 @@ public struct LogLineFormatter: Sendable {
         return LogCardText(level: field(.level), tag: field(.tag), time: time, footer: parts.joined(separator: " · "))
     }
 
-    /// The package cell: the package of the process, `pid-N` while the process is unknown, nothing for pid 0.
-    public static func packageText(process: String?, pid: Int32) -> String {
+    /// The package cell: the package of the process, else the packages that own the entry's uid (`owner`),
+    /// else `pid-N` while the process is unknown, and nothing for pid 0. `owner` is only looked up without a process.
+    public static func packageText(process: String?, owner: @autoclosure () -> String? = nil, pid: Int32) -> String {
         if let process, !process.isEmpty { return LogEntry.packageName(forProcess: process) }
+        if let owner = owner(), !owner.isEmpty { return owner }
         return pid > 0 ? "pid-\(pid)" : ""
     }
 
@@ -109,7 +127,7 @@ public struct LogLineFormatter: Sendable {
         case .tag: options.hideRepeatedTags
         case .package: options.hideRepeatedPackages
         case .process: options.hideRepeatedProcesses
-        case .pid, .level, .message: false
+        case .pid, .uid, .level, .message: false
         }
     }
 
@@ -119,6 +137,7 @@ public struct LogLineFormatter: Sendable {
         previous: LogEntry?,
         sessionStart: Double?,
         processName: (LogEntry) -> String?,
+        packageOwner: (LogEntry) -> String?,
         hidingRepeats: Bool
     ) -> String {
         switch column {
@@ -141,13 +160,15 @@ public struct LogLineFormatter: Sendable {
             return entry.level.letter
         case .pid:
             return options.pidStyle == .pid ? "\(entry.pid)" : "\(entry.pid)-\(entry.tid)"
+        case .uid:
+            return entry.uid ?? ""
         case .tag:
             if options.hideRepeatedTags, let above, !entry.tag.isEmpty, above.tag == entry.tag { return "" }
             return entry.tag
         case .package:
-            let text = Self.packageText(process: processName(entry), pid: entry.pid)
+            let text = Self.packageText(process: processName(entry), owner: packageOwner(entry), pid: entry.pid)
             if options.hideRepeatedPackages, let above, !text.isEmpty,
-               Self.packageText(process: processName(above), pid: above.pid) == text
+               Self.packageText(process: processName(above), owner: packageOwner(above), pid: above.pid) == text
             {
                 return ""
             }

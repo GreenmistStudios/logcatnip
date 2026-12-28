@@ -302,4 +302,45 @@ private func hiding(tags: Bool = false, packages: Bool = false, processes: Bool 
         let marker = LogEntry.marker("Device disconnected", at: t)
         #expect(card(.standard, marker) == LogCardText(level: nil, tag: nil, time: "2026-11-09 18:15:32.663", footer: ""))
     }
+
+    @Test func uidColumnIsHiddenInPresetsAndShowsTheUid() {
+        #expect(!LogViewOptions.standard.isVisible(.uid))
+        #expect(!LogViewOptions.compact.isVisible(.uid))
+        var e = entry()
+        e.uid = "10388"
+        #expect(cell(.uid, formatter(.standard), e) == "10388")
+        #expect(cell(.uid, formatter(.standard), entry()) == "")
+    }
+
+    @Test func packageFallsBackToTheUidOwnerWhenTheProcessIsUnknown() {
+        let f = formatter(hiding(packages: true))
+        let owner: (LogEntry) -> String? = { $0.pid == 4321 ? "com.example.crashy" : nil }
+        let unknown = entry(pid: 4321, process: nil)
+        func package(_ e: LogEntry, previous: LogEntry? = nil) -> String {
+            f.text(.package, for: e, previous: previous, sessionStart: nil, processName: { $0.processName }, packageOwner: owner)
+        }
+        #expect(package(unknown) == "com.example.crashy")
+        // A named process wins over the uid, and nothing resolves to pid-N.
+        #expect(package(entry(pid: 4321)) == "com.example.app")
+        #expect(package(entry(pid: 99, process: nil)) == "pid-99")
+        // Hide repeated compares what is shown, so an owner equal to the row above is blanked.
+        #expect(package(unknown, previous: unknown) == "")
+    }
+
+    @Test func copyAndCardsUseTheUidOwnerAndUid() {
+        var options = LogViewOptions.standard
+        options.setVisible(.uid, true)
+        let f = formatter(options)
+        var e = entry(pid: 4321, process: nil)
+        e.uid = "10388"
+        let owner: (LogEntry) -> String? = { _ in "com.example.crashy" }
+        let line = f.copyLine(
+            for: e, previous: nil, sessionStart: nil, processName: { $0.processName }, packageOwner: owner,
+            columns: [.time, .pid, .uid, .tag, .package, .level, .message]
+        )
+        #expect(line == "2026-11-09 18:15:32.663 4321-5678 10388 MyTag com.example.crashy I hello")
+        let card = f.card(for: e, previous: nil, sessionStart: nil, processName: { $0.processName }, packageOwner: owner)
+        #expect(card.footer == "PID 4321 · TID 5678 · UID 10388 · com.example.crashy")
+        #expect(options.cardHasFooter)
+    }
 }

@@ -117,6 +117,7 @@ struct LogTableView: NSViewRepresentable {
                 switch column {
                 case .time: tableColumn.width = 96
                 case .pid: tableColumn.width = 90
+                case .uid: tableColumn.width = 64
                 case .tag: tableColumn.width = 150
                 case .package: tableColumn.width = 190
                 case .process: tableColumn.width = 190
@@ -690,6 +691,10 @@ struct LogTableView: NSViewRepresentable {
                 pid.title = options.pidStyle == .pid ? "PID" : "PID-TID"
                 if resize { pid.width = ceil(CGFloat(options.pidStyle.sampleCells) * charWidth) + 12 }
             }
+            // `u10_a12345`, a secondary user's app, is about the widest uid logcat prints.
+            if resize, let uid = tableView.tableColumn(withIdentifier: Column.uid.identifier) {
+                uid.width = ceil(10 * charWidth) + 12
+            }
             for column in [Column.tag, .package, .process] {
                 guard let tableColumn = tableView.tableColumn(withIdentifier: column.identifier),
                       let characters = options.width(of: column)
@@ -949,6 +954,9 @@ struct LogTableView: NSViewRepresentable {
                 label.stringValue = isFirstLine ? cellText(.process, for: entry, row: row, in: session) : ""
                 label.textColor = .secondaryLabelColor
                 label.toolTip = isFirstLine ? session.processName(for: entry) : nil
+            case .uid:
+                label.stringValue = isFirstLine ? cellText(.uid, for: entry, row: row, in: session) : ""
+                label.textColor = .secondaryLabelColor
             case .message, .level:
                 break
             }
@@ -962,20 +970,30 @@ struct LogTableView: NSViewRepresentable {
             let previous = formatter.needsPrevious(column) ? session.previousEntry(beforeRow: row) : nil
             return formatter.text(
                 column, for: entry, previous: previous, sessionStart: session.startTimestamp,
-                processName: { session.processName(for: $0) }
+                processName: { session.processName(for: $0) },
+                packageOwner: { session.packageOwner(for: $0)?.label }
             )
         }
 
-        /// The Package cell: the package of the process, `pid-N` in a dimmer color until the process is known.
+        /// The Package cell: the package of the process, else the packages that own the entry's uid, dimmed and
+        /// in italics because the process was never seen, else `pid-N` in a dimmer color.
         private func configurePackageCell(_ label: NSTextField, for entry: LogEntry, row: Int, in session: LogSession, isFirstLine: Bool) {
             guard isFirstLine else {
                 label.stringValue = ""
                 return
             }
-            let process = session.processName(for: entry)
-            label.stringValue = cellText(.package, for: entry, row: row, in: session)
-            label.textColor = process == nil ? .tertiaryLabelColor : .secondaryLabelColor
-            label.toolTip = process
+            let text = cellText(.package, for: entry, row: row, in: session)
+            label.stringValue = text
+            if let process = session.processName(for: entry) {
+                label.textColor = .secondaryLabelColor
+                label.toolTip = process
+            } else if !text.isEmpty, let owner = session.packageOwner(for: entry), owner.label == text {
+                label.textColor = .tertiaryLabelColor
+                if let italicFont { label.font = italicFont }
+                label.toolTip = "\(owner.label) (via uid \(entry.uid ?? ""); the process was not seen)"
+            } else {
+                label.textColor = .tertiaryLabelColor
+            }
         }
 
         /// The Message cell, set up for the current mode and sideways position. Its label is configured by the
@@ -1228,14 +1246,15 @@ struct LogTableView: NSViewRepresentable {
                     menu.addItem(item("Ignore Tag “\(entry.tag)” Everywhere", #selector(ignoreTag), entry.tag))
                 }
             }
-            if let process = session.processName(for: entry) {
-                let package = LogEntry.packageName(forProcess: process)
-                menu.addItem(item("Show Only Package “\(package)”", #selector(addTerm), "package=:\(LogSession.quoted(package))"))
-                menu.addItem(item("Hide Package “\(package)”", #selector(addTerm), "-package=:\(LogSession.quoted(package))"))
-                if session.ignoreList.ignoresPackage(package) {
-                    menu.addItem(item("Stop Ignoring Package “\(package)”", #selector(stopIgnoringPackage), package))
-                } else {
-                    menu.addItem(item("Ignore Package “\(package)” Everywhere", #selector(ignorePackage), package))
+            if let resolved = session.resolvedPackage(for: entry) {
+                for package in resolved.packages {
+                    menu.addItem(item("Show Only Package “\(package)”", #selector(addTerm), "package=:\(LogSession.quoted(package))"))
+                    menu.addItem(item("Hide Package “\(package)”", #selector(addTerm), "-package=:\(LogSession.quoted(package))"))
+                    if session.ignoreList.ignoresPackage(package) {
+                        menu.addItem(item("Stop Ignoring Package “\(package)”", #selector(stopIgnoringPackage), package))
+                    } else {
+                        menu.addItem(item("Ignore Package “\(package)” Everywhere", #selector(ignorePackage), package))
+                    }
                 }
             }
             menu.addItem(item("Show Only PID \(entry.pid)", #selector(addTerm), "pid:\(entry.pid)"))
@@ -1425,7 +1444,8 @@ extension LogTableView.Coordinator {
             for: entry,
             previous: needsPrevious ? session.previousEntry(beforeRow: first) : nil,
             sessionStart: session.startTimestamp,
-            processName: { session.processName(for: $0) }
+            processName: { session.processName(for: $0) },
+            packageOwner: { session.packageOwner(for: $0)?.label }
         )
     }
 
@@ -1643,6 +1663,7 @@ private extension LogColumn {
         switch self {
         case .time: "Time"
         case .pid: "PID-TID"
+        case .uid: "UID"
         case .tag: "Tag"
         case .package: "Package"
         case .process: "Process"
