@@ -885,14 +885,14 @@ struct LogTableView: NSViewRepresentable {
                 return column == .message ? cardView(row: row, logRow, entry, session, cardLayout, cardFonts) : nil
             }
 
-            if entry.kind == .marker {
+            if entry.isMarker {
                 if column == .message {
                     let cell = makeMessageCell()
                     let label = cell.label
                     setWrapping(label)
                     label.stringValue = "——— \(entry.message) ———"
                     label.font = italicFont ?? label.font
-                    label.textColor = .secondaryLabelColor
+                    label.textColor = Self.markerColor(entry)
                     // The decoration around a marker's text is not in its span.
                     noteMessageWidth(of: label)
                     return cell
@@ -1011,6 +1011,11 @@ struct LogTableView: NSViewRepresentable {
             cell.contentWidth = CGFloat(messageScroll.contentWidth)
             cell.offset = wrapLines ? 0 : CGFloat(messageScroll.offset)
             return cell
+        }
+
+        /// A marker's text color: red for a process that crashed, as its log lines are, else secondary.
+        static func markerColor(_ entry: LogEntry) -> NSColor {
+            entry.kind == .process(.ended(.crashed)) ? LogColors.text(for: .error) : .secondaryLabelColor
         }
 
         /// Tags are cut in the middle and package and process names at the front, so the part that tells them
@@ -1463,14 +1468,14 @@ extension LogTableView.Coordinator {
         }
         let line = Int(logRow.line)
         let isLast = isLastLine(row, logRow, session)
-        cell.configure(geometry: layout, line: line, isLastLine: isLast, isMarker: entry.kind == .marker)
+        cell.configure(geometry: layout, line: line, isLastLine: isLast, isMarker: entry.isMarker)
         let message = cell.messageLabel
 
         guard entry.kind == .log else {
             for label in [cell.badge, cell.tagLabel, cell.timeLabel, cell.footerLabel] { label.isHidden = true }
             message.stringValue = "——— \(entry.message) ———"
             message.font = italicFont ?? fonts.regular
-            message.textColor = .secondaryLabelColor
+            message.textColor = Self.markerColor(entry)
             return cell
         }
 
@@ -1623,7 +1628,7 @@ extension LogTableView.Coordinator {
                   String(format: "%.1f", cardRowHeight(row, logRow, cardLayout, session)))
             let isLast = isLastLine(row, logRow, session)
             check(row, "last", "\(cell.isLastLine)", "\(isLast)")
-            if entry.kind == .marker {
+            if entry.isMarker {
                 check(row, "marker", cell.messageLabel.stringValue, "——— \(entry.message) ———")
                 continue
             }
@@ -2315,7 +2320,7 @@ extension LogTableView.Coordinator: LogTableDebugging {
                 let actual = label(column, row)?.stringValue
                 let expected = logRow.line == 0 ? cellText(column, for: entry, row: row, in: session) : ""
                 // Markers show a time and the message only.
-                let wanted = entry.kind == .marker && column != .time ? "" : expected
+                let wanted = entry.isMarker && column != .time ? "" : expected
                 if let actual, actual != wanted, mismatch == nil { mismatch = "\(row):\(column.rawValue) \"\(actual)\"!=\"\(wanted)\"" }
                 fields.append(actual ?? "?")
             }

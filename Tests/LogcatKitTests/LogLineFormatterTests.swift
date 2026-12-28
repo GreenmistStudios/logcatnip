@@ -343,4 +343,23 @@ private func hiding(tags: Bool = false, packages: Bool = false, processes: Bool 
         #expect(card.footer == "PID 4321 · TID 5678 · UID 10388 · com.example.crashy")
         #expect(options.cardHasFooter)
     }
+
+    @Test func processMarkersCopyAndCardLikeMarkers() {
+        let marker = ProcessMarkerTracker.Marker(pid: 4321, process: "com.example.app", uid: 10388, marker: .ended(.crashed))
+            .entry(at: t)
+        var options = LogViewOptions.standard
+        options.setVisible(.uid, true)
+        let f = formatter(options)
+        let line = f.copyLine(
+            for: marker, previous: nil, sessionStart: nil, processName: { $0.processName },
+            columns: [.time, .pid, .uid, .tag, .package, .level, .message]
+        )
+        #expect(line == "--------- PROCESS ENDED (4321) for package com.example.app (crashed)")
+        // A process marker carries a pid, process and uid for filters, but shows only its time and text.
+        #expect(cell(.pid, f, marker) == "")
+        #expect(cell(.package, f, marker) == "")
+        #expect(card(options, marker) == LogCardText(level: nil, tag: nil, time: "2026-11-09 18:15:32.663", footer: ""))
+        // The line after a process marker is compared with nothing, so it shows its own tag again.
+        #expect(cell(.tag, formatter(hiding(tags: true)), entry(), previous: marker) == "MyTag")
+    }
 }

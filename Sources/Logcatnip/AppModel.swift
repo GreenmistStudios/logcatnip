@@ -238,7 +238,7 @@ final class AppModel {
                         + "ignored=\(session.ignoredCount) showIgnored=\(session.showIgnored) rows=\(session.rows.count) processes=\(stats.running) pending=\(stats.pending) "
                         + "unresolved=\(stats.unresolvable) "
                         + "ps=\(session.processLookupCount) pm=\(session.packageLookupCount) "
-                        + "packages=\(session.packageOwnerCount) "
+                        + "packages=\(session.packageOwnerCount) processMarkers=\(session.processMarkerCount) "
                         + "filter=\"\(session.filterQuery)\" error=\(session.filterError?.message ?? "-") "
                         + "serial=\(session.serial ?? "-") identity=\(session.identity?.description ?? "-") "
                         + "markers=\(markers.count) lastMarker=\"\(markers.last?.message ?? "-")\" "

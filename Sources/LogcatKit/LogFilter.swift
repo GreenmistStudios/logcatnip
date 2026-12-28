@@ -74,12 +74,31 @@ public struct LogFilter: Sendable {
     /// Ignore lists apply before the query, but ignored entries are still checked against it so the "N ignored"
     /// count is what showing them would add.
     public func evaluate(_ entry: LogEntry, context: FilterContext) -> FilterOutcome {
-        if entry.kind == .marker { return .shown }
+        switch entry.kind {
+        case .log: break
+        case .marker: return .shown
+        case .process: return evaluateProcessMarker(entry, context: context)
+        }
         // The common case of no query and no lists should not pay for building a subject per entry.
         if root == nil, context.ignoreList.isEmpty { return .shown }
         var subject = FilterSubject(entry: entry, context: context)
         let ignored = subject.isIgnored()
         if let root, !root.evaluate(&subject) { return .filteredOut }
+        return ignored ? .ignored : .shown
+    }
+
+    /// A process marker answers only to `package:`, `process:` and `pid:` terms, so `-tag:Noisy` or `level:E`
+    /// never hides one. The scope setting decides first whether other apps' markers show at all, and an ignored
+    /// package's markers are ignored with its lines.
+    private func evaluateProcessMarker(_ entry: LogEntry, context: FilterContext) -> FilterOutcome {
+        if context.processMarkers == .mine,
+           !context.myPackages.contains(LogEntry.packageName(forProcess: entry.processName ?? "")) {
+            return .filteredOut
+        }
+        if root == nil, context.ignoreList.isEmpty { return .shown }
+        var subject = FilterSubject(entry: entry, context: context)
+        let ignored = subject.isIgnored()
+        if let root, !(root.evaluateForProcessMarker(&subject) ?? true) { return .filteredOut }
         return ignored ? .ignored : .shown
     }
 }
@@ -94,6 +113,8 @@ public struct FilterContext: Sendable {
     public var now: Double
     /// Owners of app uids, for entries whose process was never named.
     public var packages: PackageUIDMap
+    /// Which apps' process markers pass. `.mine` with no packages hides them all.
+    public var processMarkers: ProcessMarkerScope
     /// Tags and packages hidden before the query applies.
     public var ignoreList: IgnoreList
 
@@ -102,12 +123,14 @@ public struct FilterContext: Sendable {
         myPackages: Set<String> = [],
         now: Double = Date().timeIntervalSince1970,
         packages: PackageUIDMap = PackageUIDMap(),
+        processMarkers: ProcessMarkerScope = .all,
         ignoreList: IgnoreList = IgnoreList()
     ) {
         self.processNames = processNames
         self.myPackages = myPackages
         self.now = now
         self.packages = packages
+        self.processMarkers = processMarkers
         self.ignoreList = ignoreList
     }
 }
@@ -1056,5 +1079,32 @@ struct FilterParser {
     func simplify(_ node: FilterNode) -> FilterNode? {
         if case .predicate(.always) = node { return nil }
         return node
+    }
+}
+
+// MARK: - Process markers
+
+extension FilterNode {
+    /// Evaluates a query against a process marker, which has no tag, message or level: only `package:`,
+    /// `process:` and `pid:` terms (and `package:mine`) give an answer, and every other term is neutral (nil).
+    /// `not` keeps neutral, `and` / `or` ignore neutral children, and a neutral query shows the marker.
+    func evaluateForProcessMarker(_ subject: inout FilterSubject) -> Bool? {
+        switch self {
+        case let .predicate(predicate):
+            switch predicate {
+            case .text(.package, _), .text(.process, _), .myPackages, .pid:
+                return subject.matches(predicate)
+            default:
+                return nil
+            }
+        case let .not(node):
+            return node.evaluateForProcessMarker(&subject).map { !$0 }
+        case let .and(nodes):
+            let results = nodes.compactMap { $0.evaluateForProcessMarker(&subject) }
+            return results.isEmpty ? nil : results.allSatisfy { $0 }
+        case let .or(nodes):
+            let results = nodes.compactMap { $0.evaluateForProcessMarker(&subject) }
+            return results.isEmpty ? nil : results.contains(true)
+        }
     }
 }
