@@ -68,26 +68,38 @@ public struct LogFilter: Sendable {
     }
 
     public func matches(_ entry: LogEntry, context: FilterContext) -> Bool {
+        evaluate(entry, context: context) == .shown
+    }
+
+    /// Ignore lists apply before the query, but ignored entries are still checked against it so the "N ignored"
+    /// count is what showing them would add.
+    public func evaluate(_ entry: LogEntry, context: FilterContext) -> FilterOutcome {
         switch entry.kind {
         case .log: break
-        case .marker: return true
-        case .process: return matchesProcessMarker(entry, context: context)
+        case .marker: return .shown
+        case .process: return evaluateProcessMarker(entry, context: context)
         }
-        guard let root else { return true }
+        // The common case of no query and no lists should not pay for building a subject per entry.
+        if root == nil, context.ignoreList.isEmpty { return .shown }
         var subject = FilterSubject(entry: entry, context: context)
-        return root.evaluate(&subject)
+        let ignored = subject.isIgnored()
+        if let root, !root.evaluate(&subject) { return .filteredOut }
+        return ignored ? .ignored : .shown
     }
 
     /// A process marker answers only to `package:`, `process:` and `pid:` terms, so `-tag:Noisy` or `level:E`
-    /// never hides one. The scope setting decides first whether other apps' markers show at all.
-    private func matchesProcessMarker(_ entry: LogEntry, context: FilterContext) -> Bool {
+    /// never hides one. The scope setting decides first whether other apps' markers show at all, and an ignored
+    /// package's markers are ignored with its lines.
+    private func evaluateProcessMarker(_ entry: LogEntry, context: FilterContext) -> FilterOutcome {
         if context.processMarkers == .mine,
            !context.myPackages.contains(LogEntry.packageName(forProcess: entry.processName ?? "")) {
-            return false
+            return .filteredOut
         }
-        guard let root else { return true }
+        if root == nil, context.ignoreList.isEmpty { return .shown }
         var subject = FilterSubject(entry: entry, context: context)
-        return root.evaluateForProcessMarker(&subject) ?? true
+        let ignored = subject.isIgnored()
+        if let root, !(root.evaluateForProcessMarker(&subject) ?? true) { return .filteredOut }
+        return ignored ? .ignored : .shown
     }
 }
 
@@ -103,19 +115,23 @@ public struct FilterContext: Sendable {
     public var packages: PackageUIDMap
     /// Which apps' process markers pass. `.mine` with no packages hides them all.
     public var processMarkers: ProcessMarkerScope
+    /// Tags and packages hidden before the query applies.
+    public var ignoreList: IgnoreList
 
     public init(
         processNames: [Int32: String] = [:],
         myPackages: Set<String> = [],
         now: Double = Date().timeIntervalSince1970,
         packages: PackageUIDMap = PackageUIDMap(),
-        processMarkers: ProcessMarkerScope = .all
+        processMarkers: ProcessMarkerScope = .all,
+        ignoreList: IgnoreList = IgnoreList()
     ) {
         self.processNames = processNames
         self.myPackages = myPackages
         self.now = now
         self.packages = packages
         self.processMarkers = processMarkers
+        self.ignoreList = ignoreList
     }
 }
 
@@ -594,6 +610,15 @@ struct FilterSubject {
         if let process = process() { return test(LogEntry.packageName(forProcess: process)) }
         guard let owner = context.packages.owner(for: entry) else { return false }
         return owner.packages.contains(where: test)
+    }
+
+    /// Whether the tag or package is on the ignore list. Tags are checked first because they need no lookup.
+    mutating func isIgnored() -> Bool {
+        let list = context.ignoreList
+        if list.isEmpty { return false }
+        if list.ignoresTag(entry.tag) { return true }
+        guard list.hasPackages else { return false }
+        return anyPackage(list.ignoresPackage)
     }
 
     mutating func line() -> String {
