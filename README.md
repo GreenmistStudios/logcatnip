@@ -200,7 +200,8 @@ with that query, and `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at
 `LOGCATNIP_WIFI_SHEET=qr|code|ip` opens the Connect over Wi-Fi sheet, `LOGCATNIP_WIFI_CONNECT=host:port|discovered`
 connects, and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` pairs, without clicking.
 For files opened with `LOGCATNIP_OPEN`, `LOGCATNIP_DEBUG=1` also prints each file's first and last times as the
-table shows them and as Export writes them, and a `file:` line per opened file (format, load progress, device).
+table shows them and as saved in `logcat -v long` format (`long=`). It also prints a `file:` line per opened
+file (format, load progress, device).
 The report also shows `mainLagMax`, the longest main-thread stall in the last few seconds.
 `LOGCATNIP_WRAP_TOGGLE=<seconds>` toggles soft wrap four times, that far apart, and prints the table's state
 after each (`LOGCATNIP_WRAP_SELECT=middle|end|none|<row>` picks the row it selects first, `LOGCATNIP_WRAP_RESIZE=<points>`

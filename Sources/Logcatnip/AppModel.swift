@@ -497,16 +497,16 @@ final class AppModel {
         }
     }
 
-    /// The first and last log times of a file session as the table shows them and as Export writes them, to
-    /// check from a terminal that an import took the right year and that both agree on the milliseconds.
+    /// Compare the first and last log times in the table and a `logcat -v long` save to check
+    /// the imported year and millisecond precision from a terminal.
     private static func fileTimesLine(for session: LogSession) -> String? {
         guard case .file = session.source,
               let first = session.entries.first(where: { $0.kind == .log }),
               let last = session.entries.last(where: { $0.kind == .log })
         else { return nil }
         return "[logcatnip]   \(session.title) times: "
-            + "first=\"\(LogcatTime.format(first.timestamp))\" export=\(LogcatTime.formatEpoch(first.timestamp)) "
-            + "last=\"\(LogcatTime.format(last.timestamp))\" export=\(LogcatTime.formatEpoch(last.timestamp))\n"
+            + "first=\"\(LogcatTime.format(first.timestamp))\" long=\(LogcatTime.formatEpoch(first.timestamp)) "
+            + "last=\"\(LogcatTime.format(last.timestamp))\" long=\(LogcatTime.formatEpoch(last.timestamp))\n"
     }
 
     /// How a file session's load is going and what it found: the format, progress, the device and the process name
