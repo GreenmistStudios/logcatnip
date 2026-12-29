@@ -155,6 +155,21 @@ against the release's SHA-256, the bundle identifier, the version and the code s
 Relaunch swaps it in. A Developer ID build only installs updates signed by the same team. Updating in place
 needs the app in a folder you can write to; when it isn't, the window links to the release page instead.
 
+### Test builds
+
+CI builds a universal `Logcatnip.app` for every pull request and every push to `main`, and keeps it for 14 days.
+On a pull request from a branch of this repository, a comment links to the build of the latest commit. Otherwise,
+including pull requests from forks, download it from the Artifacts section of the CI run. To build a branch that
+has no pull request, run the CI workflow by hand. Downloading needs a GitHub login.
+
+Test builds are ad-hoc signed, so unzip, then clear the quarantine flag before opening:
+
+```sh
+xattr -dr com.apple.quarantine ~/Downloads/Logcatnip.app
+```
+
+They share the installed app's settings, so quit that first.
+
 ## Requirements
 
 - macOS 14 or later

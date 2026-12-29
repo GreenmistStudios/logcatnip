@@ -4,12 +4,27 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A downloadable build of any branch, without opening a pull request.
+  workflow_dispatch:
+
+# A new push to a pull request cancels the older run, so a slow one can't point the comment at a stale build.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
     runs-on: macos-15
+    outputs:
+      artifact-url: ${{ steps.upload.outputs.artifact-url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tags give the app its version; without them it is 0.0.0 and offers to update itself at once.
+          fetch-depth: 0
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_16.4.app || true
       - name: Swift version
@@ -19,6 +34,9 @@ jobs:
       - name: Test
         run: swift test
       - name: Build app bundle
+        env:
+          # So the download runs on Intel testers' Macs too.
+          UNIVERSAL: "1"
         run: scripts/build-app.sh
       - name: Install the latest release with scripts/install.sh
         env:
@@ -27,10 +45,78 @@ jobs:
           LOGCATNIP_INSTALL_DIR="$RUNNER_TEMP/install" bash < scripts/install.sh
           codesign --verify --deep --strict "$RUNNER_TEMP/install/Logcatnip.app"
       - name: Package app bundle
-        run: ditto -c -k --sequesterRsrc --keepParent build/Logcatnip.app build/Logcatnip.zip
+        id: package
+        env:
+          BUILD_NAME: ${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || 'build' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          zip="build/Logcatnip-$BUILD_NAME-${HEAD_SHA:0:7}.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/Logcatnip.app "$zip"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
       - name: Upload app bundle
-        uses: actions/upload-artifact@v4
+        id: upload
+        uses: actions/upload-artifact@v7
         with:
-          name: Logcatnip-${{ github.sha }}
-          path: build/Logcatnip.zip
+          path: ${{ steps.package.outputs.zip }}
+          # Download the zip itself rather than a zip of it. The artifact takes the file's name.
+          archive: false
+          overwrite: true
           retention-days: 14
+
+  # Its own job so the one that runs the pull request's code never holds a token that can write.
+  comment:
+    needs: build-and-test
+    # Also after a failed or cancelled build, so the comment never offers an older commit's build as the PR's.
+    # Forks only get a read-only token; their builds are still on the run's page.
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment with the download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RESULT: ${{ needs.build-and-test.result }}
+          URL: ${{ needs.build-and-test.outputs.artifact-url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          marker='<!-- logcatnip-pr-build -->'
+          # The whole list first: in a pipeline into `head`, a failed listing would leave `id` empty and post a duplicate.
+          ids="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")"
+          id="${ids%%$'\n'*}"
+          if [ "$RESULT" = success ]; then
+            [ -n "$URL" ] || { echo "artifact-url output is empty" >&2; exit 1; }
+            body="$(cat <<EOF
+          $marker
+          ### Test build
+
+          **[Download Logcatnip.app]($URL)** for ${HEAD_SHA:0:7} ([CI run]($RUN_URL)). Needs macOS 14 or later and a GitHub login; the link expires after 14 days.
+
+          The build isn't notarized, so clear the quarantine flag before opening it. Quit any installed Logcatnip first: both share the same settings. Delete any older Logcatnip.app in Downloads before you unzip, or the new one gets a different name and \`open\` starts the old build.
+
+          \`\`\`sh
+          cd ~/Downloads   # unzip first if your browser didn't
+          xattr -dr com.apple.quarantine Logcatnip.app
+          open Logcatnip.app
+          \`\`\`
+          EOF
+            )"
+          else
+            # Without an earlier comment there is no stale link to replace.
+            [ -n "$id" ] || exit 0
+            body="$(cat <<EOF
+          $marker
+          ### Test build
+
+          No build for ${HEAD_SHA:0:7}: the [CI run]($RUN_URL) ended with \`$RESULT\`. A newer push gets a new link once its build passes.
+          EOF
+            )"
+          fi
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$body" >/dev/null
+          fi
