@@ -22,6 +22,8 @@ enum Snapshot {
     /// Fraction of pixels that may change before the comparison fails. Rendering is exact from run to run
     /// on one macOS version, so this only allows a few stray pixels; one level badge is about 1,300.
     nonisolated static let pixelTolerance = 0.00002
+    /// This many may always change, because the fraction leaves small images only two or three.
+    nonisolated static let minimumPixelTolerance = 8
 
     static let packageRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -77,6 +79,9 @@ enum Snapshot {
 
     /// Hosts the view in a borderless offscreen window and draws it into an sRGB bitmap.
     static func render(_ view: some View, size: CGSize, appearance: NSAppearance.Name) async throws -> CGImage {
+        // Without a trackpad macOS shows scroll bars all the time, and they take width from the content. Set before AppKit
+        // reads it, in the test runner's own defaults.
+        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
         _ = NSApplication.shared
         let appearance = try #require(NSAppearance(named: appearance))
         let root = view
@@ -84,7 +89,7 @@ enum Snapshot {
             .background(Color(nsColor: .windowBackgroundColor))
         let hosting = NSHostingView(rootView: root)
         hosting.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(
+        let window = SnapshotWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
@@ -133,8 +138,14 @@ enum Snapshot {
     }
 }
 
+/// Reports the snapshot scale whatever the screen. SwiftUI draws its text and symbols at the window's scale, so on a 1x
+/// screen, such as a CI runner's, they would be drawn small and scaled up.
+private final class SnapshotWindow: NSWindow {
+    override var backingScaleFactor: CGFloat { Snapshot.scale }
+}
+
 /// RGBA pixels in sRGB, so images compare the same whatever color space they were drawn or saved in.
-private struct Bitmap {
+struct Bitmap {
     let width: Int
     let height: Int
     var pixels: [UInt8]
@@ -188,6 +199,25 @@ private struct Bitmap {
         var diff: CGImage?
     }
 
+    /// Whether the pixel fits between the colors of `other`'s pixels at most one away. macOS point releases draw symbols
+    /// up to a pixel (half a point) apart. `compare` asks both ways, so a thin line that comes or goes still counts.
+    private func isNear(_ other: Bitmap, at offset: Int) -> Bool {
+        let x = offset / 4 % width, y = offset / 4 / width
+        for channel in 0..<4 {
+            var low = 255, high = 0
+            for row in max(0, y - 1)...min(height - 1, y + 1) {
+                for column in max(0, x - 1)...min(width - 1, x + 1) {
+                    let value = Int(other.pixels[(row * width + column) * 4 + channel])
+                    low = min(low, value)
+                    high = max(high, value)
+                }
+            }
+            let value = Int(pixels[offset + channel])
+            if value < low - Snapshot.channelTolerance || value > high + Snapshot.channelTolerance { return false }
+        }
+        return true
+    }
+
     func compare(with actual: Bitmap) -> Comparison {
         guard width == actual.width, height == actual.height else {
             return Comparison(
@@ -209,7 +239,7 @@ private struct Bitmap {
             for channel in 0..<4 {
                 delta = max(delta, abs(Int(pixels[offset + channel]) - Int(actual.pixels[offset + channel])))
             }
-            if delta > Snapshot.channelTolerance {
+            if delta > Snapshot.channelTolerance, !(isNear(actual, at: offset) && actual.isNear(self, at: offset)) {
                 changed += 1
                 diff.pixels[offset] = 255
                 diff.pixels[offset + 1] = 0
@@ -225,7 +255,7 @@ private struct Bitmap {
         let fraction = Double(changed) / Double(width * height)
         let percent = (fraction * 100).formatted(.number.precision(.fractionLength(3)))
         return Comparison(
-            passes: fraction <= Snapshot.pixelTolerance,
+            passes: changed <= Snapshot.minimumPixelTolerance || fraction <= Snapshot.pixelTolerance,
             summary: "\(changed) pixels (\(percent)%) differ",
             diff: diff.image
         )

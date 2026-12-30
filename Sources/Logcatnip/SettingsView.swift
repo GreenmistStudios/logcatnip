@@ -258,7 +258,7 @@ struct SettingsView: View {
 }
 
 /// A list of values with a remove button each and a field to add one.
-private struct IgnoreListEditor: View {
+struct IgnoreListEditor: View {
     let title: String
     let prompt: String
     let values: [String]

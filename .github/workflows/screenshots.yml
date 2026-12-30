@@ -1,0 +1,44 @@
+name: Screenshots
+
+# Compares the app's screenshot tests with the references in Tests/LogcatnipTests/__Snapshots__/macOS-27. CI runs on
+# macOS 15, which has no references, so there the same tests only record.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: screenshots-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    # The runner's macOS major version picks the reference folder. This image is macOS 27.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        # Controls can look different when built with another SDK, so use the one the references were recorded with.
+        run: sudo xcode-select -s /Applications/Xcode_27.1.app
+      - name: Versions
+        run: |
+          sw_vers
+          swift --version
+      - name: Compare screenshots
+        # With CI set, a missing reference is recorded and passes. Here it has to fail.
+        run: env -u CI swift test --filter LogcatnipTests
+      - name: Upload the differences
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshot-differences
+          # The actual and diff images, plus the references with any that were missing.
+          path: |
+            .build/snapshot-failures/
+            Tests/LogcatnipTests/__Snapshots__/macOS-27/
+          include-hidden-files: true
+          retention-days: 14

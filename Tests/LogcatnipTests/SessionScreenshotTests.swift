@@ -9,8 +9,10 @@ import Testing
 /// references are recorded and compared.
 @MainActor
 @Suite(.serialized)
-struct SessionScreenshotTests {
+final class SessionScreenshotTests {
     private let size = CGSize(width: 1000, height: 460)
+    /// Sessions hold their model weakly, and the ignore lists live in it.
+    private var model: AppModel?
 
     init() {
         // The table autosaves column widths and visibility; start every test from the defaults.
@@ -71,6 +73,67 @@ struct SessionScreenshotTests {
         let session = makeSession(status: .streaming)
         session.isPaused = true
         try await Snapshot.assertSnapshot(of: content(session), named: "session-paused", size: size)
+    }
+
+    /// Keys, operators, quoted text and a regular expression each get their own color.
+    @Test func highlightedFilter() async throws {
+        let session = makeSession()
+        session.filterQuery = #"(tag~:^Ok.* | message:"Bowl is empty") & -level:ASSERT"#
+        session.applyFilterNow()
+        #expect(session.filterError == nil)
+        try await waitUntil { session.visibleCount == 4 }
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-filter-highlighted", size: size)
+    }
+
+    @Test func fileInfo() async throws {
+        let session = makeSession()
+        session.setFileInfo(LogFileInfo(deviceName: "Google Pixel 9", release: "16", apiLevel: 36))
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-file-info", size: size)
+    }
+
+    // MARK: Find
+
+    /// Every match is highlighted, the first one as the current match.
+    @Test func find() async throws {
+        let session = makeSession()
+        openFind(session, query: "bowl")
+        try await waitUntil { session.find.matchCount == 4 }
+        session.find.navigate(.next)
+        #expect(session.find.currentIndex == 0)
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-find", size: findSize)
+    }
+
+    @Test func findWithInvalidRegex() async throws {
+        let session = makeSession()
+        session.find.regex = true
+        openFind(session, query: "Bowl(")
+        #expect(session.find.error != nil)
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-find-error", size: findSize)
+    }
+
+    /// Taller by the find bar, so the table does not scroll.
+    private var findSize: CGSize { CGSize(width: size.width, height: size.height + 40) }
+
+    /// Unlike `show()`, leaves the focus alone: a blinking caret would change the picture.
+    private func openFind(_ session: LogSession, query: String) {
+        session.find.isVisible = true
+        session.find.query = query
+        session.find.applyNow()
+    }
+
+    // MARK: Ignore lists
+
+    @Test func ignoredEntries() async throws {
+        let session = makeSession(ignoring: ["Choreographer", "OkHttp"])
+        #expect(session.ignoredCount == 3)
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-ignored", size: size)
+    }
+
+    @Test func showingIgnoredEntries() async throws {
+        let session = makeSession(ignoring: ["Choreographer", "OkHttp"])
+        session.showIgnored = true
+        try await waitUntil { session.visibleCount == Fixtures.entries.count }
+        try await Snapshot.assertSnapshot(of: content(session), named: "session-showing-ignored", size: size)
     }
 
     // MARK: Signals
@@ -160,7 +223,20 @@ struct SessionScreenshotTests {
     }
 
     private func makeSession(status: LogSession.Status = .loaded) -> LogSession {
-        let session = LogSession(source: .file(URL(fileURLWithPath: "/tmp/sample.logcat.txt")), adb: nil, model: AppModel())
+        makeSession(status: status, model: AppModel())
+    }
+
+    private func makeSession(ignoring tags: [String]) -> LogSession {
+        let model = AppModel()
+        self.model = model
+        model.setIgnoredTags(tags)
+        // The model keeps the list. Drop the saved copy before anything awaits, so no other test's model reads it.
+        UserDefaults.standard.removeObject(forKey: SettingsKey.ignoredTags)
+        return makeSession(status: .loaded, model: model)
+    }
+
+    private func makeSession(status: LogSession.Status, model: AppModel) -> LogSession {
+        let session = LogSession(source: .file(URL(fileURLWithPath: "/tmp/sample.logcat.txt")), adb: nil, model: model)
         session.show(Fixtures.entries, status: status)
         return session
     }

@@ -103,7 +103,7 @@ final class AppModel {
     var selectedSessionID: LogSession.ID?
     /// Tags and packages hidden in every session. Exposed with their order so exports can describe what was hidden.
     private(set) var ignoreList = Defaults.ignoreList
-    let wireless = WirelessModel()
+    let wireless: WirelessModel
     let sourceOpener = SourceOpener()
 
     @ObservationIgnored private var trackingTask: Task<Void, Never>?
@@ -115,6 +115,10 @@ final class AppModel {
     @ObservationIgnored private var autoOpenedSimulators: Set<String> = []
     /// The longest the main actor was stuck since the last debug report; see `startDebugReporting`.
     @ObservationIgnored private var mainLagMax: Duration = .zero
+
+    init(wireless: WirelessModel = WirelessModel()) {
+        self.wireless = wireless
+    }
 
     /// Devices grouped by identity, one entry per physical device.
     var deviceGroups: [DeviceGroup] {

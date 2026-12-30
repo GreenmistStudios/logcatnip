@@ -64,6 +64,8 @@ report then has a `save:` line (format, scope, progress, entries, bytes).
 CI (`.github/workflows/ci.yml`, `macos-15`, Xcode 16.4) runs `swift build`, `swift test` and
 `scripts/build-app.sh` (universal), and uploads the zipped app as an artifact; on pull requests from this
 repository a second job comments the download link. Run all three before you call a change done.
+The Screenshots workflow (`.github/workflows/screenshots.yml`, the `xcode-27` runner) compares the screenshot tests with
+the `macOS-27` references; a mismatch or a missing reference fails it and uploads `screenshot-differences`.
 
 Releases (`.github/workflows/release.yml`) run on every push to `main`: `scripts/next-version.sh` picks the bump
 from the conventional commits since the last `vX.Y.Z` tag (breaking → major, minor before 1.0; `feat` → minor;
@@ -199,7 +201,8 @@ an ad-hoc signed release once signed ones exist.
 - `Tests/LogcatnipTests/`: screenshot tests of the app (it `@testable import`s the executable target).
   `Snapshot.swift` renders a SwiftUI view in an offscreen window at 2x and compares it with
   `__Snapshots__/macOS-<major>/<name>.png`; mismatches write `.actual.png` and `.diff.png` files to
-  `.build/snapshot-failures/`. `SessionScreenshotTests.swift` holds the fixture log.
+  `.build/snapshot-failures/`. `SessionScreenshotTests.swift` holds the fixture log;
+  the other suites cover the filter field, sidebar, Wi-Fi sheet, updates, settings and screen capture.
 - `scripts/install.sh`: the `curl | bash` installer in the README. It installs the latest (or `LOGCATNIP_VERSION`)
   release without quarantine, so Gatekeeper doesn't block it (that matters for the ad-hoc releases before 0.4).
   Keep it working with macOS's bash 3.2 and the release asset names in `release.yml`; CI installs the latest

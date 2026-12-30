@@ -44,9 +44,9 @@ final class WirelessModel {
 
     var isSheetPresented = false
     var tab: Tab = .qrCode
-    private(set) var services: [MdnsService] = []
+    private(set) var services: [MdnsService]
     private(set) var availability: MdnsAvailability?
-    private(set) var qrCode = QRPairingCode.random()
+    private(set) var qrCode: QRPairingCode
     private(set) var qrPhase: Phase = .idle
     private(set) var codePhase: Phase = .idle
     private(set) var ipPhase: Phase = .idle
@@ -55,7 +55,7 @@ final class WirelessModel {
     private(set) var connectErrors: [String: String] = [:]
     /// Set when a disconnect fails; the window shows it in an alert.
     var alertMessage: String?
-    private(set) var recentHosts: [String] = WirelessHosts.recent
+    private(set) var recentHosts: [String]
 
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var adb: ADB?
@@ -66,6 +66,13 @@ final class WirelessModel {
     /// Discovered-row connects in flight, by `MdnsService.id`; a backend change cancels them.
     @ObservationIgnored private var connectTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastFailure: String?
+
+    /// Screenshot tests pass fixed values; the app discovers services and makes a random code.
+    init(services: [MdnsService] = [], qrCode: QRPairingCode = .random(), recentHosts: [String] = WirelessHosts.recent) {
+        self.services = services
+        self.qrCode = qrCode
+        self.recentHosts = recentHosts
+    }
 
     /// Services that could be connected to right now: not online over any transport yet.
     var discovered: [MdnsService] {
