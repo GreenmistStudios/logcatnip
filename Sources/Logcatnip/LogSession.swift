@@ -39,10 +39,18 @@ final class LogSession: Identifiable {
     }
 
     /// One table row: a line of an entry's message. Multi-line messages (stack traces) take several rows,
-    /// which keeps row heights fixed and scrolling fast.
+    /// which keeps row heights fixed and scrolling fast. The span is computed once, when the row is built,
+    /// so drawing and sizing a row never has to split or measure the message again.
     struct Row: Equatable {
         let entryID: Int
         let line: Int32
+        let span: MessageLine
+        let isMarker: Bool
+
+        /// The row's line of `message`.
+        func text(in message: String) -> String {
+            span.text(in: message)
+        }
     }
 
     enum RowsChange {
@@ -74,6 +82,14 @@ final class LogSession: Identifiable {
         didSet { if oldValue && !isPaused { flushRows() } }
     }
     var autoScroll = true
+    /// Wrap long lines inside the Message column instead of scrolling them sideways. Per session; a new
+    /// session starts with the last value chosen. Set it through `setSoftWrap` to remember the choice.
+    var softWrap = UserDefaults.standard.bool(forKey: SettingsKey.wrapLines)
+    /// How this session's table looks: columns, timestamp style and so on. Per session; a new session starts
+    /// with the default saved in Settings. A choice here changes nothing else.
+    var viewOptions = Defaults.viewOptions
+    /// Presents the Modify View sheet. Menus set it, so the sheet lives in the session's own view.
+    var isModifyingView = false
     var filterQuery = "" {
         didSet { if filterQuery != oldValue { scheduleFilterUpdate() } }
     }
@@ -131,6 +147,16 @@ final class LogSession: Identifiable {
     @ObservationIgnored private(set) var fatalAnchorRows = IncrementalRowIndex()
     @ObservationIgnored private(set) var warningAnchorRows = IncrementalRowIndex()
     @ObservationIgnored var onRowsChanged: ((RowsChange) -> Void)?
+    /// Display cells of the widest line among the rows, so the table can size its Message column before a
+    /// line is ever drawn. Trimming leaves it alone: a column that is a little too wide beats one that jumps.
+    @ObservationIgnored private(set) var widestLineCells = 0
+    /// The table showing this session, for the debug summary.
+    @ObservationIgnored weak var tableDebug: (any LogTableDebugging)?
+    /// Timestamp of the first log entry received since the session opened or was last cleared: "since start"
+    /// times count from it. For a live session it is the oldest line logcat replayed; for a file, its first.
+    @ObservationIgnored private(set) var startTimestamp: Double?
+    /// How many times buffer trimming dropped rows, for the debug summary.
+    @ObservationIgnored private(set) var trimCount = 0
 
     @ObservationIgnored private let adb: ADB?
     @ObservationIgnored private let simctl: Simctl?
@@ -192,6 +218,17 @@ final class LogSession: Identifiable {
     /// don't wait on adb. They expire after `appVersionLifetime` and on clear, since the app may be reinstalled.
     @ObservationIgnored private var appVersions: [String: (version: AppVersion?, fetched: ContinuousClock.Instant)] = [:]
     private static let appVersionLifetime: Duration = .seconds(30)
+
+    @ObservationIgnored private var jdwpTask: Task<Void, Never>?
+    @ObservationIgnored private var jdwpPids = JDWPProcessSet()
+    /// How many debuggable processes `adb track-jdwp` listed last; nil when it is not running. For debug output.
+    @ObservationIgnored private(set) var jdwpPidCount: Int?
+
+    /// How long a jdwp report waits: an end for ActivityManager's line, which says why and arrives through
+    /// logcat, and a start for the app to rename itself before `ps` looks.
+    private static let jdwpGrace = 1.0
+    /// `track-jdwp` runs that delivered no list before it is given up on until the next `start()`.
+    private static let jdwpMaxIdleRuns = 3
 
     init(source: Source, adb: ADB? = nil, simctl: Simctl? = nil, model: AppModel) {
         self.source = source
@@ -272,6 +309,12 @@ final class LogSession: Identifiable {
         return entries[index]
     }
 
+    /// Turns soft wrap on or off for this session and remembers the choice for sessions opened later.
+    func setSoftWrap(_ on: Bool) {
+        softWrap = on
+        UserDefaults.standard.set(on, forKey: SettingsKey.wrapLines)
+    }
+
     /// Open in Editor, shared by every session.
     var sourceOpener: SourceOpener? { model?.sourceOpener }
 
@@ -285,6 +328,13 @@ final class LogSession: Identifiable {
         return index
     }
 
+    /// Index of the first row of entry `entryID`, or nil when the entry has no rows.
+    func firstRowIndex(ofEntry entryID: Int) -> Int? {
+        let index = Self.firstIndex(in: rows, atOrAfter: entryID, by: \.entryID)
+        guard index < rows.count, rows[index].entryID == entryID else { return nil }
+        return index
+    }
+
     /// Names are stamped on entries at ingestion or when a `ps` snapshot resolves them. There is no
     /// pid-map fallback: a reused pid would rename the unresolved entries of the process that died.
     func processName(for entry: LogEntry) -> String? {
@@ -293,6 +343,13 @@ final class LogSession: Identifiable {
 
     /// How many pids the resolver knows, is waiting on, or gave up on. For debug output.
     var processNameStats: ProcessNameResolver.Stats { processResolver.stats }
+
+    /// The entry of the visible row above `index`: what "hide repeated" and delta time compare with. It is
+    /// the row, not the previous entry in the buffer, so filtering and trimming cannot leave a stale answer.
+    func previousEntry(beforeRow index: Int) -> LogEntry? {
+        guard index > 0, index <= rows.count else { return nil }
+        return entry(for: rows[index - 1])
+    }
 
     /// The package for an entry: its process name's, else the packages that own its uid.
     func resolvedPackage(for entry: LogEntry) -> ResolvedPackage? {
@@ -329,6 +386,7 @@ final class LogSession: Identifiable {
         status = .starting
         let token = UUID()
         streamToken = token
+        startJDWPTracking(token: token)
         requestProcessNames(force: true)
         cancelScheduledPackageRefresh()
         packageTracker.reset()
@@ -360,6 +418,7 @@ final class LogSession: Identifiable {
         cancelScheduledPackageRefresh()
         streamTask?.cancel()
         streamTask = nil
+        stopJDWPTracking()
         stopAgeRefresh()
         if isLive { status = .stopped }
     }
@@ -386,6 +445,7 @@ final class LogSession: Identifiable {
         streamToken = nil
         cancelScheduledPackageRefresh()
         streamTask?.cancel()
+        stopJDWPTracking()
         status = .disconnected
         appendMarker(disconnectedText)
     }
@@ -425,6 +485,7 @@ final class LogSession: Identifiable {
 
     private func logcatEnded(_ exit: LogcatExit) {
         streamToken = nil
+        stopJDWPTracking()
         switch exit.recovery(restartAttempts: restartAttempts, deviceOnline: isSourceOnline) {
         case .useLegacyFormat:
             legacyFormatDetected = true
@@ -509,6 +570,79 @@ final class LogSession: Identifiable {
         }
     }
 
+    // MARK: jdwp
+
+    /// Follows `adb track-jdwp` for the life of the logcat stream. It ends the markers of debuggable apps as
+    /// soon as their process goes away, which neither `ps` (polled on demand) nor logcat (when its buffers
+    /// lack ActivityManager's lines) can do. Restarts when adb drops it, and gives up after a few runs that
+    /// never delivered a list, so a device that lacks the service costs nothing.
+    private func startJDWPTracking(token: UUID) {
+        jdwpTask?.cancel()
+        jdwpTask = nil
+        jdwpPids = JDWPProcessSet()
+        jdwpPidCount = nil
+        guard let serial, let adb else { return }
+        jdwpTask = Task { [weak self] in
+            var idleRuns = 0
+            while !Task.isCancelled, idleRuns < Self.jdwpMaxIdleRuns {
+                var received = false
+                for await event in adb.trackJDWP(serial: serial) {
+                    guard let self, self.streamToken == token else { return }
+                    if case let .pids(list) = event {
+                        received = true
+                        self.applyJDWP(list, token: token)
+                    }
+                }
+                guard let self, self.streamToken == token, !Task.isCancelled else { return }
+                // A new run starts with a new baseline: what changed while adb was away is not known.
+                self.jdwpPids = JDWPProcessSet()
+                self.jdwpPidCount = nil
+                idleRuns = received ? 0 : idleRuns + 1
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func stopJDWPTracking() {
+        jdwpTask?.cancel()
+        jdwpTask = nil
+        jdwpPidCount = nil
+    }
+
+    /// A new debuggable pid asks `ps` for its name once the app has had time to rename itself; a pid that
+    /// went away is ended after the grace period, unless an ActivityManager or events line reported it first.
+    private func applyJDWP(_ list: Set<Int32>, token: UUID) {
+        let change = jdwpPids.apply(list)
+        jdwpPidCount = jdwpPids.pids.count
+        if !change.added.isEmpty {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.jdwpGrace))
+                guard let self, self.streamToken == token else { return }
+                self.requestProcessNames(force: true)
+            }
+        }
+        guard !change.removed.isEmpty else { return }
+        let observed = nextID
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.jdwpGrace))
+            guard let self, self.streamToken == token else { return }
+            self.jdwpEnded(change.removed, observedAt: observed)
+        }
+    }
+
+    private func jdwpEnded(_ pids: [Int32], observedAt: Int) {
+        var markers: [ProcessMarkerTracker.Marker] = []
+        for pid in pids {
+            processResolver.processEnded(pid: pid, seq: observedAt)
+            // `observedAt` keeps a pid that was reused during the grace period from being ended.
+            if let marker = markerTracker.ended(
+                pid: pid, process: nil, reason: nil, seq: nextID, observedAt: observedAt) {
+                markers.append(marker)
+            }
+        }
+        appendProcessMarkers(markers, at: lastTimestamp ?? Date().timeIntervalSince1970, source: "jdwp")
+    }
+
     // MARK: Ingestion
 
     /// Shows a fixed set of entries, as if loaded from a file, and filters them right away instead of on
@@ -539,7 +673,8 @@ final class LogSession: Identifiable {
             // The child logs before system_server writes its `Start proc` line; the marker goes above them.
             if let startIndex = hoisted[index], case let .started(pid, process, uid)? = events[startIndex] {
                 appendProcessMarkers(
-                    markerTracker.started(pid: pid, process: process, uid: uid, seq: nextID), at: entry.timestamp)
+                    markerTracker.started(pid: pid, process: process, uid: uid, seq: nextID), at: entry.timestamp,
+                    source: batch[startIndex].tag)
             }
             entry.id = nextID
             nextID += 1
@@ -549,6 +684,7 @@ final class LogSession: Identifiable {
                 packageTracker.note(uid: uid)
             }
             lastTimestamp = entry.timestamp
+            if startTimestamp == nil { startTimestamp = entry.timestamp }
             entries.append(entry)
             markerTracker.note(entry)
             if let event = events[index] { apply(event, entry: entry, to: &named) }
@@ -563,27 +699,28 @@ final class LogSession: Identifiable {
         scheduleFlush()
     }
 
-    /// Binds pids named by ActivityManager and inserts the process markers they call for. The update fills in
-    /// entries the pid logged before its start line (the child logs a few lines before system_server writes the
-    /// event). Markers follow the line that reported them, after any crash entry that came first.
+    /// Binds pids named by ActivityManager (or the events buffer) and inserts the process markers they call for.
+    /// The update fills in entries the pid logged before its start line (the child logs a few lines before
+    /// system_server writes the event). Markers follow the line that reported them, after any crash entry that
+    /// came first.
     private func apply(_ event: ProcessEvent, entry: LogEntry, to update: inout ProcessNameResolver.Update) {
         switch event {
         case let .started(pid, process, uid):
             update.merge(processResolver.processStarted(pid: pid, name: process, seq: entry.id))
             if let uid { packageTracker.processStarted(uid: uid, process: process) }
-            // Empty when the marker was already placed above the pid's first lines.
-            appendProcessMarkers(
-                markerTracker.started(pid: pid, process: process, uid: uid, seq: entry.id), at: entry.timestamp)
-        case let .ended(pid, process, reason):
+        case let .ended(pid, _, _):
             processResolver.processEnded(pid: pid, seq: entry.id)
-            if let marker = markerTracker.ended(pid: pid, process: process, reason: reason, seq: entry.id) {
-                appendProcessMarkers([marker], at: entry.timestamp)
-            }
+        case .crashed:
+            break
         }
+        // Empty for a start whose marker was already placed above the pid's first lines, and for a source that
+        // reports a transition another one already did.
+        appendProcessMarkers(markerTracker.apply(event, seq: entry.id), at: entry.timestamp, source: entry.tag)
     }
 
     /// Appends marker rows. They are generated for every process; the scope setting only decides which show.
-    private func appendProcessMarkers(_ markers: [ProcessMarkerTracker.Marker], at timestamp: Double) {
+    /// `source` says which report produced them, for debug output.
+    private func appendProcessMarkers(_ markers: [ProcessMarkerTracker.Marker], at timestamp: Double, source: String) {
         guard !markers.isEmpty else { return }
         let context = Self.debugMarkers ? filterContext() : nil
         for marker in markers {
@@ -592,18 +729,18 @@ final class LogSession: Identifiable {
             nextID += 1
             entries.append(entry)
             processMarkerCount += 1
-            if let context { debugPrint(marker: entry, context: context) }
+            if let context { debugPrint(marker: entry, source: source, context: context) }
         }
         scheduleFlush()
     }
 
     /// Debug output for `LOGCATNIP_DEBUG=1`: the marker, whether the current filter shows it, and the newest
     /// earlier entry of the same pid, so ordering against crash entries can be read from a terminal.
-    private func debugPrint(marker: LogEntry, context: FilterContext) {
+    private func debugPrint(marker: LogEntry, source: String, context: FilterContext) {
         let visible = filter.matches(marker, context: context)
         let after = entries.suffix(2000).last { $0.kind == .log && $0.pid == marker.pid }
         let anchor = after.map { "#\($0.id) \($0.tag)/\($0.level.letter)" } ?? "-"
-        let line = "[logcatnip]   \(title): marker #\(marker.id) \"\(marker.message)\" visible=\(visible) after=\(anchor)\n"
+        let line = "[logcatnip]   \(title): marker #\(marker.id) \"\(marker.message)\" source=\(source) visible=\(visible) after=\(anchor)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
 
@@ -643,6 +780,7 @@ final class LogSession: Identifiable {
             removedEntries += 1
         }
         visibleCount = max(0, visibleCount - removedEntries)
+        trimCount += 1
         rows.removeFirst(removedRows)
         rowsGeneration += 1
         errorRows.removeFront(removedRows)
@@ -687,9 +825,10 @@ final class LogSession: Identifiable {
         let start = rows.count
         let anchorRowCount = fatalAnchorRows.count + warningAnchorRows.count
         let hasAnchors = !fatalAnchorIDs.isEmpty || !warningAnchorIDs.isEmpty
+        var widest = widestLineCells
         let matched = Self.collect(
             entries[startIndex...], filter: filter, context: filterContext(), showIgnored: showIgnored,
-            rows: &newRows, ignoredIDs: &ignoredIDs
+            rows: &newRows, ignoredIDs: &ignoredIDs, widest: &widest
         ) { entry, newRow in
             let row = start + newRow
             errorRows.note(entry, firstRow: row)
@@ -699,6 +838,7 @@ final class LogSession: Identifiable {
         if ignoredCount != ignoredIDs.count { ignoredCount = ignoredIDs.count }
         guard !newRows.isEmpty else { return }
         rows.append(contentsOf: newRows)
+        widestLineCells = widest
         rowsGeneration += 1
         visibleCount += matched
         if fatalAnchorRows.count + warningAnchorRows.count != anchorRowCount { visibilityGeneration += 1 }
@@ -710,6 +850,7 @@ final class LogSession: Identifiable {
     /// Runs the filter over `entries`, appending the rows of those to show and the ids of those the ignore lists
     /// hide. Returns how many entries were shown. Shared by the incremental flush and the full refilter.
     /// `noteShown` gets each shown entry and the index in `rows` of its first row, before the rows are appended.
+    /// `widest` grows to the widest line shown.
     nonisolated private static func collect(
         _ entries: ArraySlice<LogEntry>,
         filter: LogFilter,
@@ -717,6 +858,7 @@ final class LogSession: Identifiable {
         showIgnored: Bool,
         rows: inout [Row],
         ignoredIDs: inout [Int],
+        widest: inout Int,
         noteShown: (LogEntry, Int) -> Void
     ) -> Int {
         var shown = 0
@@ -725,13 +867,13 @@ final class LogSession: Identifiable {
             case .shown:
                 shown += 1
                 noteShown(entry, rows.count)
-                appendRows(for: entry, to: &rows)
+                appendRows(for: entry, to: &rows, widest: &widest)
             case .ignored:
                 ignoredIDs.append(entry.id)
                 if showIgnored {
                     shown += 1
                     noteShown(entry, rows.count)
-                    appendRows(for: entry, to: &rows)
+                    appendRows(for: entry, to: &rows, widest: &widest)
                 }
             case .filteredOut:
                 break
@@ -740,13 +882,14 @@ final class LogSession: Identifiable {
         return shown
     }
 
-    nonisolated private static func appendRows(for entry: LogEntry, to rows: inout [Row]) {
-        var lines: Int32 = 1
-        for byte in entry.message.utf8 where byte == 0x0A {
-            lines += 1
-        }
-        for line in 0..<lines {
-            rows.append(Row(entryID: entry.id, line: line))
+    /// One row per line of the message, with each line's span. `widest` grows to the widest line seen.
+    nonisolated private static func appendRows(for entry: LogEntry, to rows: inout [Row], widest: inout Int) {
+        let isMarker = entry.isMarker
+        var line: Int32 = 0
+        MessageLines.forEach(in: entry.message) { span in
+            rows.append(Row(entryID: entry.id, line: line, span: span, isMarker: isMarker))
+            widest = max(widest, Int(span.cells))
+            line += 1
         }
     }
 
@@ -774,7 +917,7 @@ final class LogSession: Identifiable {
             // already has a row joins in order instead. A refilter in flight is fine either way: it took its
             // snapshot of the sets with the entries, and flushes what came after.
             if anchor.entryID <= lastFilteredID, !refilterInFlight,
-               let row = rowIndex(of: Row(entryID: anchor.entryID, line: 0)) {
+               let row = firstRowIndex(ofEntry: anchor.entryID) {
                 if anchor.kind.isFatal { fatalAnchorRows.insert(row) } else { warningAnchorRows.insert(row) }
             }
         }
@@ -811,7 +954,7 @@ final class LogSession: Identifiable {
     func visibleRow(ofOccurrence id: Int) -> Int? {
         guard let occurrence = signals.occurrence(id: id) else { return nil }
         for anchor in occurrence.anchorEntryIDs {
-            if let row = rowIndex(of: Row(entryID: anchor, line: 0)) { return row }
+            if let row = firstRowIndex(ofEntry: anchor) { return row }
         }
         return nil
     }
@@ -951,7 +1094,7 @@ final class LogSession: Identifiable {
         refilterInFlight = true
 
         Task { [weak self] in
-            let (rows, visible, ignored, errorRows, fatalRows, warningRows) = await Task.detached(
+            let (rows, visible, ignored, widest, errorRows, fatalRows, warningRows) = await Task.detached(
                 priority: .userInitiated
             ) {
                 var errors = IncrementalRowIndex.errors
@@ -960,9 +1103,10 @@ final class LogSession: Identifiable {
                 let hasAnchors = !fatalIDs.isEmpty || !warningIDs.isEmpty
                 var rows: [Row] = []
                 var ignored: [Int] = []
+                var widest = 0
                 let visible = LogSession.collect(
                     snapshot[...], filter: filter, context: context, showIgnored: showIgnored,
-                    rows: &rows, ignoredIDs: &ignored
+                    rows: &rows, ignoredIDs: &ignored, widest: &widest
                 ) { entry, row in
                     errors.note(entry, firstRow: row)
                     if hasAnchors {
@@ -973,7 +1117,7 @@ final class LogSession: Identifiable {
                         }
                     }
                 }
-                return (rows, visible, ignored, errors, fatalRows, warningRows)
+                return (rows, visible, ignored, widest, errors, fatalRows, warningRows)
             }.value
             guard let self, generation == self.filterGeneration else { return }
             self.refilterInFlight = false
@@ -989,6 +1133,7 @@ final class LogSession: Identifiable {
             self.warningAnchorRows.removeFront(firstValid)
             self.visibilityGeneration += 1
             self.visibleCount = firstValid == 0 ? visible : Set(self.rows.map(\.entryID)).count
+            self.widestLineCells = widest
             let firstIgnored = Self.firstIndex(in: ignored, atOrAfter: self.firstID, by: \.self)
             self.ignoredIDs = firstIgnored == 0 ? ignored : Array(ignored[firstIgnored...])
             self.ignoredCount = self.ignoredIDs.count
@@ -1031,6 +1176,8 @@ final class LogSession: Identifiable {
     func clear() {
         entries.removeAll(keepingCapacity: true)
         rows.removeAll(keepingCapacity: true)
+        widestLineCells = 0
+        startTimestamp = nil
         ignoredIDs.removeAll(keepingCapacity: true)
         resetCompletionStats()
         rowsGeneration += 1
@@ -1124,7 +1271,7 @@ final class LogSession: Identifiable {
         let mine = Defaults.myPackages
         appendProcessMarkers(
             markerTracker.applySnapshot(names, lookupStartSeq: lookup.startSeq) { mine.contains($0) },
-            at: lastTimestamp ?? Date().timeIntervalSince1970)
+            at: lastTimestamp ?? Date().timeIntervalSince1970, source: "ps")
     }
 
     /// Stamps names from a snapshot or an event on the entries that waited for them, and refreshes what the
@@ -1312,18 +1459,23 @@ final class LogSession: Identifiable {
 
     // MARK: Text output
 
-    func formattedLine(for entry: LogEntry) -> String {
-        entry.formattedLine()
-    }
-
-    /// Text for the given rows, one line per entry (a multi-line message is copied once, in full).
-    func text(forRows rowIndexes: IndexSet) -> String {
+    /// Text for the given rows, one line per entry (a multi-line message is copied once, in full), in the
+    /// format the table shows: `columns` are the visible ones in table order.
+    func text(forRows rowIndexes: IndexSet, columns: [LogColumn], formatter: LogLineFormatter) -> String {
         var seen = Set<Int>()
         var lines: [String] = []
         for index in rowIndexes where index < rows.count {
             let row = rows[index]
             guard seen.insert(row.entryID).inserted, let entry = entry(for: row) else { continue }
-            lines.append(formattedLine(for: entry))
+            // An entry's rows are contiguous, so its first row is `index - row.line`.
+            lines.append(formatter.copyLine(
+                for: entry,
+                previous: previousEntry(beforeRow: index - Int(row.line)),
+                sessionStart: startTimestamp,
+                processName: { processName(for: $0) },
+                packageOwner: { packageOwner(for: $0)?.label },
+                columns: columns
+            ))
         }
         return lines.joined(separator: "\n")
     }

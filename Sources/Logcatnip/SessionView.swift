@@ -2,15 +2,14 @@ import LogcatKit
 import SwiftUI
 
 struct SessionView: View {
-    let session: LogSession
+    @Bindable var session: LogSession
     @AppStorage(SettingsKey.fontSize) private var fontSize = Defaults.fontSize
-    @AppStorage("showDate") private var showDate = false
-    @AppStorage(SettingsKey.wrapLines) private var wrapLines = false
 
     var body: some View {
-        SessionContent(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
+        SessionContent(session: session, fontSize: fontSize, viewOptions: session.viewOptions, wrapLines: session.softWrap)
             .focusedSceneValue(\.session, session)
-            .toolbar { SessionToolbar(session: session, showDate: $showDate, wrapLines: $wrapLines) }
+            .toolbar { SessionToolbar(session: session) }
+            .sheet(isPresented: $session.isModifyingView) { ModifyViewSheet(session: session) }
             .modifier(ScreenCapturePresenter(capture: session.capture))
     }
 }
@@ -20,7 +19,7 @@ struct SessionView: View {
 struct SessionContent: View {
     let session: LogSession
     var fontSize: Double
-    var showDate: Bool
+    var viewOptions: LogViewOptions
     var wrapLines: Bool
 
     var body: some View {
@@ -31,7 +30,7 @@ struct SessionContent: View {
                 FindBar(find: session.find)
                 Divider()
             }
-            LogTableView(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
+            LogTableView(session: session, fontSize: fontSize, viewOptions: viewOptions, wrapLines: wrapLines)
             Divider()
             StatusBar(session: session)
         }
@@ -40,15 +39,18 @@ struct SessionContent: View {
 
 private struct SessionToolbar: ToolbarContent {
     @Bindable var session: LogSession
-    @Binding var showDate: Bool
-    @Binding var wrapLines: Bool
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
-            Toggle(isOn: $wrapLines) {
-                Label("Wrap Lines", systemImage: "arrow.turn.down.left")
+            Toggle(isOn: Binding(get: { session.softWrap }, set: { session.setSoftWrap($0) })) {
+                Label("Soft Wrap", systemImage: "arrow.turn.down.left")
             }
-            .help(wrapLines ? "Stop wrapping long lines" : "Wrap long lines to the window width")
+            .disabled(session.viewOptions.layout == .cards)
+            .help(
+                session.viewOptions.layout == .cards
+                    ? "Cards always wrap"
+                    : session.softWrap ? "Stop wrapping long lines (⌃⌘L)" : "Wrap long lines in the Message column (⌃⌘L)"
+            )
 
             Button {
                 session.isPaused.toggle()
@@ -90,7 +92,11 @@ private struct SessionToolbar: ToolbarContent {
             }
 
             Menu {
-                Toggle("Show Date", isOn: $showDate)
+                Section("View") {
+                    ViewPresetMenuItems(session: session)
+                    CardLayoutToggle(session: session)
+                    Button("Modify View…") { session.isModifyingView = true }
+                }
                 Divider()
                 Button("Save Visible Logs As…") { FilePanels.save(session, visibleOnly: true) }
                     .disabled(!session.canSave)

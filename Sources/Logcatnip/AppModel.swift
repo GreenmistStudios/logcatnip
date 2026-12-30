@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LogcatKit
 import Observation
@@ -144,6 +145,15 @@ final class AppModel {
             startDebugReporting()
             startDebugSessionActions()
         }
+        if let raw = ProcessInfo.processInfo.environment["LOGCATNIP_WRAP_TOGGLE"], let period = Double(raw) {
+            startDebugWrapToggle(period: period)
+        }
+        if let raw = ProcessInfo.processInfo.environment["LOGCATNIP_VIEW_CYCLE"], let period = Double(raw) {
+            startDebugViewCycle(period: period)
+        }
+        if ProcessInfo.processInfo.environment["LOGCATNIP_CARD_KEYS"] == "1" {
+            startDebugCardKeys()
+        }
         // Debug helper: open log files at launch, `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt`.
         if let paths = ProcessInfo.processInfo.environment["LOGCATNIP_OPEN"] {
             for path in paths.split(separator: ":") {
@@ -233,14 +243,20 @@ final class AppModel {
                         + "unresolved=\(stats.unresolvable) "
                         + "ps=\(session.processLookupCount) pm=\(session.packageLookupCount) "
                         + "packages=\(session.packageOwnerCount) processMarkers=\(session.processMarkerCount) "
+                        + "jdwp=\(session.jdwpPidCount.map(String.init) ?? "-") "
                         + "filter=\"\(session.filterQuery)\" error=\(session.filterError?.message ?? "-") "
                         + "serial=\(session.serial ?? "-") identity=\(session.identity?.description ?? "-") "
                         + "markers=\(markers.count) lastMarker=\"\(markers.last?.message ?? "-")\" "
                         + "dups=\(Self.duplicateCount(in: session))\n"
                     FileHandle.standardError.write(Data(line.utf8))
+                    FileHandle.standardError.write(Data("[logcatnip]     options: \(session.viewOptions.summary)\n".utf8))
                     FileHandle.standardError.write(Data("[logcatnip]     \(session.signalDebugSummary())\n".utf8))
                     if session.find.isVisible {
                         FileHandle.standardError.write(Data("[logcatnip]     \(session.find.debugSummary())\n".utf8))
+                    }
+                    if let table = session.tableDebug {
+                        FileHandle.standardError.write(Data("[logcatnip]     table: \(table.debugSummary())\n".utf8))
+                        FileHandle.standardError.write(Data("[logcatnip]     \(table.debugViewSummary())\n".utf8))
                     }
                 }
                 if let completeQuery {
@@ -265,6 +281,193 @@ final class AppModel {
                 }
                 try? await Task.sleep(for: .seconds(3))
             }
+        }
+    }
+
+    /// Debug helper: `LOGCATNIP_WRAP_TOGGLE=<seconds>` waits for the selected session to have rows, selects a
+    /// row (`LOGCATNIP_WRAP_SELECT`: `middle`, the default, `end`, `none` or a row number), then toggles soft wrap four times,
+    /// `<seconds>` apart, printing the table's state after each. `LOGCATNIP_SCROLL_BENCH=<pages>` adds a scroll
+    /// timing for each mode, and `LOGCATNIP_WRAP_RESIZE=<points>` ends with a window resize,
+    /// `LOGCATNIP_WINDOW_WIDTH=<points>` sets the window's width first, `LOGCATNIP_FIND_JUMP=1` jumps to the
+    /// first find match,
+    /// and `LOGCATNIP_WRAP_KEYS=1` sends the arrow keys, and sideways scroll gestures, to the table in each
+    /// mode (`arrow-keys` and `message-scroll` lines that end in `pinned=ok` while the other columns stay
+    /// put). `LOGCATNIP_LAYOUT_TOGGLE=1` toggles the table and card layouts instead of soft wrap and prints
+    /// `layout-toggle:` lines.
+    /// It bypasses `setSoftWrap` and the saved default, so it never changes what a new session starts with.
+    private func startDebugWrapToggle(period: Double) {
+        let environment = ProcessInfo.processInfo.environment
+        let pages = environment["LOGCATNIP_SCROLL_BENCH"].flatMap(Int.init)
+        Task { [weak self] in
+            func say(_ text: String) {
+                FileHandle.standardError.write(Data("[logcatnip] \(text)\n".utf8))
+            }
+            @MainActor func sayKeys(_ table: any LogTableDebugging) {
+                say(table.debugPressArrowKeys())
+                say(table.debugMessageScroll())
+            }
+            while true {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self else { return }
+                if let session = self.selectedSession, !session.rows.isEmpty, session.status != .loading, session.status != .starting {
+                    break
+                }
+            }
+            // `LOGCATNIP_WINDOW_WIDTH=<points>` sets the window's width first (the Message column needs room
+            // beside the other columns to be pinned), and the helper puts it back when it is done.
+            let window = NSApp.windows.first(where: \.isVisible)
+            let originalWidth = window?.frame.width
+            if let width = environment["LOGCATNIP_WINDOW_WIDTH"].flatMap(Double.init), let window {
+                var frame = window.frame
+                frame.size.width = width
+                window.setFrame(frame, display: true)
+            }
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, let session = self.selectedSession, let table = session.tableDebug else { return }
+            // `LOGCATNIP_FIND_JUMP=1` goes to the first find match, as Find Next does, and prints where the
+            // message text ended up (with `LOGCATNIP_FIND` for the query).
+            if environment["LOGCATNIP_FIND_JUMP"] == "1" {
+                session.find.navigate(.next)
+                try? await Task.sleep(for: .seconds(1))
+                say("find-jump: \(session.find.debugSummary())")
+                say("find-jump: \(table.debugSummary()) \(table.debugPinned())")
+            }
+            if let pages { say(table.debugScrollBenchmark(pages: pages)) }
+            let pressKeys = environment["LOGCATNIP_WRAP_KEYS"] == "1"
+            if pressKeys { sayKeys(table) }
+            let last = session.rows.count - 1
+            let select = environment["LOGCATNIP_WRAP_SELECT"] ?? "middle"
+            switch select {
+            case "none": break
+            case "end": table.debugSelect(row: last, at: 1, following: true)
+            default: table.debugSelect(row: Int(select) ?? last / 2, at: 0.8, following: false)
+            }
+            let toggleLayout = environment["LOGCATNIP_LAYOUT_TOGGLE"] == "1"
+            for _ in 0..<4 {
+                try? await Task.sleep(for: .seconds(period))
+                if toggleLayout {
+                    session.viewOptions.layout = session.viewOptions.layout == .cards ? .table : .cards
+                } else {
+                    session.softWrap.toggle()
+                }
+                try? await Task.sleep(for: .seconds(1))
+                say("\(toggleLayout ? "layout-toggle" : "wrap-toggle"): \(table.debugSummary())")
+                if toggleLayout { say(table.debugViewSummary()) }
+                if pressKeys { sayKeys(table) }
+                if let pages { say(table.debugScrollBenchmark(pages: pages)) }
+            }
+            // `LOGCATNIP_WRAP_RESIZE=<points>` then narrows the window by that much and widens it again, which
+            // re-wraps the rows the way a drag of the window edge does.
+            if let delta = environment["LOGCATNIP_WRAP_RESIZE"].flatMap(Double.init),
+               let window = NSApp.windows.first(where: \.isVisible)
+            {
+                for change in [-delta, delta] {
+                    var frame = window.frame
+                    frame.size.width += change
+                    window.setFrame(frame, display: true)
+                    try? await Task.sleep(for: .seconds(1))
+                    say("wrap-resize: \(table.debugSummary())")
+                    if pressKeys { sayKeys(table) }
+                }
+            }
+            if let window, let originalWidth, window.frame.width != originalWidth {
+                var frame = window.frame
+                frame.size.width = originalWidth
+                window.setFrame(frame, display: true)
+            }
+        }
+    }
+
+    /// Debug helper: `LOGCATNIP_CARD_KEYS=1` waits for the selected session to have rows, then sends the arrow
+    /// keys to the table from a multi-row entry and prints a `card-keys` line (`check=ok` when the selection
+    /// moved as expected): in the session's layout, in the other one a second later, and in the first again.
+    /// It sets the session's options directly, so it never changes the saved default.
+    private func startDebugCardKeys() {
+        Task { [weak self] in
+            func say(_ text: String) {
+                FileHandle.standardError.write(Data("[logcatnip] \(text)\n".utf8))
+            }
+            while true {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self else { return }
+                if let session = self.selectedSession, !session.rows.isEmpty, session.status != .loading, session.status != .starting {
+                    break
+                }
+            }
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, let session = self.selectedSession, let table = session.tableDebug else { return }
+            say(table.debugPressCardKeys())
+            for _ in 0..<2 {
+                session.viewOptions.layout = session.viewOptions.layout == .cards ? .table : .cards
+                try? await Task.sleep(for: .seconds(1))
+                say(table.debugPressCardKeys())
+            }
+        }
+    }
+
+    /// Debug helper: `LOGCATNIP_VIEW_CYCLE=<seconds>` waits for the selected session to have rows, then steps
+    /// through the view options, `<seconds>` apart, each step building on the last: Standard, Compact,
+    /// Standard with the time only, epoch, since start, delta, date and time in UTC, PID only, the Process
+    /// column, hide repeated, no tag colors, and Standard again (which must print `preset=standard`), then the
+    /// card layout: cards, Compact in cards (`preset=compact`, still cards), cards with delta time and no PID,
+    /// cards with the Process column, and back to the table (`preset=standard layout=table header=yes`). After
+    /// each step it prints the table's `view:` line and what Copy would paste for the last three entries.
+    /// It sets the session's options directly, so it never changes the saved default.
+    private func startDebugViewCycle(period: Double) {
+        Task { [weak self] in
+            func say(_ text: String) {
+                FileHandle.standardError.write(Data("[logcatnip] \(text)\n".utf8))
+            }
+            while true {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self else { return }
+                if let session = self.selectedSession, !session.rows.isEmpty, session.status != .loading, session.status != .starting {
+                    break
+                }
+            }
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, let session = self.selectedSession, let table = session.tableDebug else { return }
+            var options = session.viewOptions
+            let steps: [(String, (inout LogViewOptions) -> Void)] = [
+                ("standard", { $0 = .standard }),
+                ("compact", { $0 = .compact }),
+                ("standard+time", { $0 = .standard; $0.timestampStyle = .time }),
+                ("epoch", { $0.timestampStyle = .epoch }),
+                ("sinceStart", { $0.timestampStyle = .sinceStart }),
+                ("delta", { $0.timestampStyle = .delta }),
+                ("dateTime+utc", { $0.timestampStyle = .dateTime; $0.timeZone = .utc }),
+                ("pid", { $0.pidStyle = .pid }),
+                ("process", { $0.setVisible(.process, true) }),
+                ("hideRepeated", { $0.hideRepeatedTags = true; $0.hideRepeatedPackages = true; $0.hideRepeatedProcesses = true }),
+                ("noTagColors", { $0.colorTags = false }),
+                ("standard again", { $0 = .standard }),
+                ("cards", { $0.layout = .cards }),
+                ("cards+compact", { $0.apply(.compact) }),
+                ("cards+delta+noFooter", { $0.timestampStyle = .delta; $0.setVisible(.pid, false) }),
+                ("cards+process", { $0.apply(.standard); $0.setVisible(.process, true) }),
+                ("table", { $0 = .standard }),
+            ]
+            for (index, step) in steps.enumerated() {
+                step.1(&options)
+                session.viewOptions = options
+                try? await Task.sleep(for: .seconds(period))
+                say("view-cycle \(index + 1) \(step.0): \(table.debugViewSummary())")
+                say("copy: \(table.debugCopyText(entries: 3))")
+            }
+        }
+    }
+
+    /// Debug helper: `LOGCATNIP_VIEW=standard|compact|cards|<json>` sets the view options of new sessions, next
+    /// to `LOGCATNIP_FILTER` (`cards` is Standard in the card layout). It does not touch the saved default.
+    private func applyDebugView(to session: LogSession) {
+        guard let raw = ProcessInfo.processInfo.environment["LOGCATNIP_VIEW"] else { return }
+        switch raw.lowercased() {
+        case "standard": session.viewOptions = .standard
+        case "compact": session.viewOptions = .compact
+        case "cards":
+            session.viewOptions = .standard
+            session.viewOptions.layout = .cards
+        default: if let options = LogViewOptions(json: raw) { session.viewOptions = options }
         }
     }
 
@@ -298,16 +501,16 @@ final class AppModel {
         }
     }
 
-    /// The first and last log times of a file session as the table shows them and as Export writes them, to
-    /// check from a terminal that an import took the right year and that both agree on the milliseconds.
+    /// Compare the first and last log times in the table and a `logcat -v long` save to check
+    /// the imported year and millisecond precision from a terminal.
     private static func fileTimesLine(for session: LogSession) -> String? {
         guard case .file = session.source,
               let first = session.entries.first(where: { $0.kind == .log }),
               let last = session.entries.last(where: { $0.kind == .log })
         else { return nil }
         return "[logcatnip]   \(session.title) times: "
-            + "first=\"\(LogcatTime.format(first.timestamp))\" export=\(LogcatTime.formatEpoch(first.timestamp)) "
-            + "last=\"\(LogcatTime.format(last.timestamp))\" export=\(LogcatTime.formatEpoch(last.timestamp))\n"
+            + "first=\"\(LogcatTime.format(first.timestamp))\" long=\(LogcatTime.formatEpoch(first.timestamp)) "
+            + "last=\"\(LogcatTime.format(last.timestamp))\" long=\(LogcatTime.formatEpoch(last.timestamp))\n"
     }
 
     /// How a file session's load is going and what it found: the format, progress, the device and the process name
@@ -633,6 +836,7 @@ final class AppModel {
             session.filterQuery = initialFilter
             session.applyFilterNow()
         }
+        applyDebugView(to: session)
         applyDebugFind(to: session)
         session.start()
         return session
@@ -683,6 +887,7 @@ final class AppModel {
             session.filterQuery = initialFilter
             session.applyFilterNow()
         }
+        applyDebugView(to: session)
         applyDebugFind(to: session)
         return session
     }

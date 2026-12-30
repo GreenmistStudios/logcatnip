@@ -27,10 +27,26 @@ Debug helpers: `LOGCATNIP_DEBUG=1` prints device and session state to stderr eve
 `LOGCATNIP_FIND='text'` opens the find bar
 with that query (the debug output then includes `find=... check=ok|MISMATCH`, a recount from scratch);
 `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch; the debug report then prints each file's
-first and last times, as displayed and as exported. `LOGCATNIP_PERF_TESTS=1 swift test
---filter FindPerformance` runs the opt-in find timings on 500,000 rows. `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
+first and last times as displayed and as saved in `logcat -v long` format (`long=`). `LOGCATNIP_PERF_TESTS=1 swift test
+--filter FindPerformance` runs the opt-in find timings on 500,000 rows (`--filter WrapPerformance` times the
+line spans). `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
 `LOGCATNIP_WIFI_CONNECT=host:port|discovered` and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` drive the
-Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line.
+Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line. With `LOGCATNIP_DEBUG=1` each
+session also prints a `table:` line (soft wrap state, the Message
+column, the selection, `clipped` and `truncated` counts); `LOGCATNIP_WRAP_TOGGLE=<seconds>` toggles soft wrap
+four times and prints it after each (`LOGCATNIP_WRAP_SELECT=middle|end|none|<row>`, `LOGCATNIP_WRAP_RESIZE=<points>`
+and `LOGCATNIP_WRAP_KEYS=1` add a selection, a window resize and the arrow keys; `LOGCATNIP_WRAP_KEYS=1`
+also prints a `message-scroll` line ending in `pinned=ok`, and `LOGCATNIP_WINDOW_WIDTH=<points>` sets the
+window width, since the Message column needs room beside the other columns), and
+`LOGCATNIP_SCROLL_BENCH=<pages>` times scrolling in each mode. Use them to check wrapping from a terminal,
+since screenshots of the Mac are off limits. `LOGCATNIP_VIEW=standard|compact|cards|<json>` sets the view options
+of new sessions and `LOGCATNIP_VIEW_CYCLE=<seconds>` steps the selected session through every style (the card
+layout included); `LOGCATNIP_LAYOUT_TOGGLE=1` makes `LOGCATNIP_WRAP_TOGGLE` switch between table and cards;
+`LOGCATNIP_CARD_KEYS=1` sends the arrow keys to the table in each layout and prints `card-keys ... check=ok`. With
+`LOGCATNIP_DEBUG=1` each session prints its options and the table a `view:` line (column order, `header=`,
+on-screen cells or `cards=[...]`, and `check=ok`, a recount of every visible cell, and in cards every row's
+height, against the formatter). JSON launch arguments must be
+quoted as plist strings: `-defaultViewOptions '"{\"timestampStyle\":\"time\"}"'`.
 `LOGCATNIP_UPDATE_CHECK=1` runs Check for Updates… at launch and `LOGCATNIP_UPDATE_INSTALL=1` installs what it finds
 without clicking; `LOGCATNIP_UPDATE_FEED=/path/release.json|URL` and `LOGCATNIP_UPDATE_VERSION=0.1.0` point it at a
 local feed and fake the running version. With `LOGCATNIP_DEBUG=1` each step logs an `update:` line.
@@ -108,8 +124,11 @@ an ad-hoc signed release once signed ones exist.
     so it ends with its owner.
   - `ProcessNameResolver.swift`: pid -> process name from `ps` snapshots (and later process start/death
     events), keyed by ingestion order so reused pids and processes that start mid-lookup resolve correctly.
-  - `ProcessEvents.swift`: ActivityManager `Start proc`, `Killing` and `has died` lines, which name a pid
-    before `ps` can and mark where processes end.
+  - `ProcessEvents.swift`: ActivityManager `Start proc`, `Killing` and `has died` lines and the events
+    buffer's `am_proc_start`, `am_proc_died`, `am_kill` and `am_crash` entries, which name a pid before `ps`
+    can and mark where processes end.
+  - `JDWP.swift`: `adb track-jdwp` decoding and stream: debuggable pids, whose disappearance ends their
+    process markers.
   - `ProcessMarkers.swift`: PROCESS STARTED / ENDED markers: which to insert from ActivityManager events,
     crash lines and `ps` snapshot diffs, and the marker filter scope.
   - `PackageUIDs.swift`: `pm list packages -U` parsing, uid -> package map and when to refresh it.
@@ -130,6 +149,18 @@ an ad-hoc signed release once signed ones exist.
   - `SourceLocator.swift`: Open in Editor's file lookup (source folders indexed by file name, ranked by package
     path) and the launch URL or command for each editor.
   - `ScrollMarkerLayout.swift`: pixel runs for scroller tick marks (find, errors and signals).
+  - `MessageLines.swift`: per-line spans and display widths of a message, computed once per row so the
+    table sizes wrapped rows and the Message column without touching the text.
+  - `ViewportAnchor.swift`: which row to hold still, and where to scroll, when row heights change.
+  - `MessageScroll.swift`: the Message column's sideways offset and the per-gesture axis lock, so only the
+    message scrolls sideways while the other columns stay in place.
+  - `LogViewOptions.swift`: a session's view (columns, timestamp and PID style, widths, hide repeated, tag
+    colors, table or card layout), the Standard and Compact presets (which ignore the layout), and lenient
+    JSON for the saved default. `LogcatTime` formats the timestamp styles.
+  - `LogLineFormatter.swift`: the text of every cell, of a copied line and of a card for a set of view
+    options, so the table, Copy and the card layout agree.
+  - `LogCardLayout.swift`: card geometry (row heights, wrap width) as plain arithmetic.
+  - `CardNavigation.swift`: which rows ↑/↓ select in the card layout (whole entries).
   - `SoftwareUpdate.swift`: `SemanticVersion`, the GitHub Releases feed, and the updater's download, SHA-256 and
     bundle checks, and the shell that swaps the app after it quits.
   - `UpdateController.swift`: the update flow (check, skip, daily schedule, download, install) as a
@@ -143,10 +174,14 @@ an ad-hoc signed release once signed ones exist.
     progress and Cancel for the status bar.
   - `FileSaver.swift`: one save of a session to a file, with the same progress and Cancel.
   - `LogTableView.swift`: `NSViewRepresentable` around `NSTableView`. The table is AppKit on purpose,
-    because SwiftUI lists do not scroll smoothly with hundreds of thousands of rows.
+    because SwiftUI lists do not scroll smoothly with hundreds of thousands of rows. Its card layout code
+    sits in the `// MARK: Cards` section.
+  - `LogCardViews.swift`: the card layout's cell view (header, message, footer) and row view (the card
+    background across the rows of one entry).
   - `FindController.swift`, `FindBar.swift`: the find bar, its state, and incremental off-main scans.
   - `ScrollMarkers.swift`: the tick marks drawn over the table's vertical scroller, one layer per kind of
-    mark.
+    mark. `LogScrollView` also places the Message column's scroller.
+  - `MessageScroller.swift`: the clipping Message cell and the Message column's own horizontal scroller.
   - `SignalsPopover.swift`: the status bar's crash badge, its popover of signal groups, and the occurrence
     context menu (`SignalOccurrenceMenu`).
   - `SourceOpener.swift`: the source folders, their `SourceLocator`, and launching the chosen editor.
@@ -156,6 +191,7 @@ an ad-hoc signed release once signed ones exist.
   - `ScreenCaptureController.swift`, `ScreenCaptureViews.swift`: a session's Screenshot and Screen Record
     buttons, the screenshot preview sheet, the status bar's recording timer, and the save panels.
   - `Settings.swift`, `SettingsView.swift`: `SettingsKey` / `Defaults` (UserDefaults) and the settings UI.
+  - `ViewOptionsView.swift`: the Modify View form and sheet, the preset picker and menu items.
   - `Updater.swift`: wires `UpdateController` to the bundle and the `LOGCATNIP_UPDATE_*` hooks, the Software Update
     window and the Check for Updates… command.
 - `Tests/LogcatKitTests/`: Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`). `Fixtures/` holds

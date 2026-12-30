@@ -176,6 +176,35 @@ final class SessionScreenshotTests {
         )
     }
 
+    /// Process markers: STARTED in the secondary color, a crashed ENDED in red, with only the time beside them.
+    @Test func processMarkers() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: SettingsKey.processMarkers)
+        defaults.set(ProcessMarkerScope.all.rawValue, forKey: SettingsKey.processMarkers)
+        defer { defaults.set(saved, forKey: SettingsKey.processMarkers) }
+
+        func marker(_ kind: ProcessMarker, _ second: Int) -> LogEntry {
+            ProcessMarkerTracker.Marker(pid: 4321, process: Fixtures.app, uid: 10388, marker: kind)
+                .entry(at: Fixtures.time(9, 41, second, 0))
+        }
+        let session = LogSession(source: .file(URL(fileURLWithPath: "/tmp/sample.logcat.txt")), adb: nil, model: AppModel())
+        session.show([
+            marker(.started, 1),
+            Fixtures.entries[4],
+            Fixtures.entries[9],
+            marker(.ended(.crashed), 4),
+            marker(.ended(.forceStopped), 5),
+        ], status: .loaded)
+        try await waitUntil { session.visibleCount == 5 }
+        var options = LogViewOptions.standard
+        options.timestampStyle = .time
+        try await Snapshot.assertSnapshot(
+            of: SessionContent(session: session, fontSize: 12, viewOptions: options, wrapLines: false),
+            named: "session-process-markers",
+            size: CGSize(width: 1000, height: 260)
+        )
+    }
+
     private func crashGroupID(_ session: LogSession) throws -> String {
         try #require(session.signalSummary.groups.first { $0.kind == .crash && $0.count == 2 }).id
     }
@@ -188,7 +217,9 @@ final class SessionScreenshotTests {
         showDate: Bool = false,
         wrapLines: Bool = false
     ) -> some View {
-        SessionContent(session: session, fontSize: fontSize, showDate: showDate, wrapLines: wrapLines)
+        var options = LogViewOptions.standard
+        options.timestampStyle = showDate ? .dateTime : .time
+        return SessionContent(session: session, fontSize: fontSize, viewOptions: options, wrapLines: wrapLines)
     }
 
     private func makeSession(status: LogSession.Status = .loaded) -> LogSession {
