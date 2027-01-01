@@ -96,6 +96,23 @@ private func logEntry(_ id: Int, pid: Int32, _ tag: String, _ level: LogLevel, _
         #expect(!empty.contains("| Source |"))
     }
 
+    @Test func uidOwnersFillTheAppRow() throws {
+        var entry = LogEntry(id: 0, timestamp: 1_763_460_000, pid: 100, tid: 100, level: .warn, tag: "art", message: "Throwing OutOfMemoryError \"Failed to allocate\"")
+        let occurrence = try #require(occurrences([entry]).first)
+        #expect(occurrence.package == nil)
+
+        let one = PackageUIDMap.Owner(packages: ["com.example.app"], label: "com.example.app")
+        entry.uidOwner = one
+        let sole = CrashReport(occurrence: occurrence, app: appVersion, uidOwner: one, context: [entry])
+        #expect(sole.package == "com.example.app")
+        #expect(sole.markdown(timeZone: utc).contains("| App | com.example.app 1.2.3 (10203) (from uid) |\n"))
+
+        let two = PackageUIDMap.Owner(packages: ["com.example.app", "com.example.helper"], label: "com.example.app | com.example.helper")
+        let shared = CrashReport(occurrence: occurrence, uidOwner: two, context: [entry])
+        #expect(shared.package == nil)
+        #expect(shared.markdown(timeZone: utc).contains("| App | com.example.app \\| com.example.helper (from uid) |\n"))
+    }
+
     @Test func contextStopsAtLinesAndSkipsOtherPids() throws {
         var entries: [LogEntry] = []
         for id in 0..<10 {

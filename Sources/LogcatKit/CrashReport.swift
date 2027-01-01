@@ -57,26 +57,34 @@ public struct CrashReport: Sendable {
     public var source: String?
     public var app: AppVersion?
     public var package: String?
+    /// The owners of the anchor's uid when no process named it, as the table shows them. A sole owner fills in
+    /// `package`; either way the App row says it was resolved from the uid.
+    public var uidOwner: PackageUIDMap.Owner?
     public var context: [LogEntry]
 
     public init(
         occurrence: SignalOccurrence, device: DeviceInfo? = nil, source: String? = nil, app: AppVersion? = nil,
-        package: String? = nil, context: [LogEntry]
+        package: String? = nil, uidOwner: PackageUIDMap.Owner? = nil, context: [LogEntry]
     ) {
         self.occurrence = occurrence
         self.device = device
         self.source = source
         self.app = app
         self.package = package ?? occurrence.package
+            ?? uidOwner.flatMap { $0.packages.count == 1 ? $0.packages[0] : nil }
+        self.uidOwner = uidOwner
         self.context = context
     }
 
     public func markdown(timeZone: TimeZone = .current) -> String {
         var rows: [(String, String)] = []
         if let package {
-            rows.append(("App", [package, app?.displayText].compactMap { $0 }.joined(separator: " ")))
+            let fromUID = uidOwner?.packages == [package] ? "(from uid)" : nil
+            rows.append(("App", [package, app?.displayText, fromUID].compactMap { $0 }.joined(separator: " ")))
             if let targetSdk = app?.targetSdk { rows.append(("Target SDK", "\(targetSdk)")) }
             if let installer = app?.installerPackage { rows.append(("Installer", installer)) }
+        } else if let uidOwner {
+            rows.append(("App", "\(uidOwner.label) (from uid)"))
         }
         if let device {
             if let text = device.displayText { rows.append(("Device", text)) }

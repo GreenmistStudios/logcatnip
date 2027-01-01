@@ -50,10 +50,12 @@ public struct CrashSignature: Sendable, Hashable {
 
     // MARK: - Builders
 
-    /// The signature for the signal an entry matched. `package` defaults to the entry's process; pass the
-    /// crashing app when the entry comes from a system process (ActivityManager, crash_dump).
+    /// The signature for the signal an entry matched. `package` defaults to the entry's process, else the
+    /// sole owner of its uid; pass the crashing app when the entry comes from a system process (ActivityManager,
+    /// crash_dump). A shared uid stays unattributed, since picking one of its packages would group arbitrarily.
     public static func make(for match: SignalMatch, entry: LogEntry, package: String? = nil) -> CrashSignature {
         let package = package ?? entry.processName.map(LogEntry.packageName(forProcess:))
+            ?? entry.uidOwner.flatMap { $0.packages.count == 1 ? $0.packages[0] : nil }
         switch match.kind {
         case .crash:
             return javaCrash(message: entry.message, package: package)
