@@ -29,7 +29,10 @@ with that query (the debug output then includes `find=... check=ok|MISMATCH`, a 
 `LOGCATNIP_OPEN=/path/a.txt:/path/b.txt` opens log files at launch; the debug report then prints each file's
 first and last times as displayed and as saved in `logcat -v long` format (`long=`). `LOGCATNIP_PERF_TESTS=1 swift test
 --filter FindPerformance` runs the opt-in find timings on 500,000 rows (`--filter WrapPerformance` times the
-line spans). `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
+line spans). `LOGCATNIP_PERF_TESTS=1 swift test -c release -Xswiftc -enable-testing --filter ScalePerformance` reports
+ingest rate, the longest ingest, footprint and refilter times at 1M entries (`ParserPerformance` times `-v long`
+parsing); debug builds are too slow to compare, and CI's `benchmarks` job runs every `Performance` suite this way,
+report-only. `LOGCATNIP_WIFI_SHEET=qr|code|ip`,
 `LOGCATNIP_WIFI_CONNECT=host:port|discovered` and `LOGCATNIP_WIFI_PAIR="host:port|discovered CODE"` drive the
 Connect over Wi-Fi flows without clicking; the debug report has a `wireless:` line. With `LOGCATNIP_DEBUG=1` each
 session also prints a `table:` line (soft wrap state, the Message
@@ -124,6 +127,7 @@ an ad-hoc signed release once signed ones exist.
     so it ends with its owner.
   - `ProcessNameResolver.swift`: pid -> process name from `ps` snapshots (and later process start/death
     events), keyed by ingestion order so reused pids and processes that start mid-lookup resolve correctly.
+  - `StringInterner.swift`: one shared copy of each long tag, so a million entries don't each allocate theirs.
   - `ProcessEvents.swift`: ActivityManager `Start proc`, `Killing` and `has died` lines and the events
     buffer's `am_proc_start`, `am_proc_died`, `am_kill` and `am_crash` entries, which name a pid before `ps`
     can and mark where processes end.
