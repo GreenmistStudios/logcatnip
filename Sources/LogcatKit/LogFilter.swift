@@ -437,9 +437,9 @@ enum TextMatcher: Sendable {
     func matches(_ text: String) -> Bool {
         switch self {
         case let .contains(needle, caseSensitive):
-            return caseSensitive
-                ? text.contains(needle)
-                : text.range(of: needle, options: [.caseInsensitive, .literal]) != nil
+            if caseSensitive { return text.contains(needle) }
+            if let found = Self.asciiContains(text, needle) { return found }
+            return text.range(of: needle, options: [.caseInsensitive, .literal]) != nil
         case let .exact(value, caseSensitive):
             return caseSensitive
                 ? text == value
@@ -447,6 +447,46 @@ enum TextMatcher: Sendable {
         case let .regex(regex):
             return regex.matches(text)
         }
+    }
+
+    /// Case-insensitive search over bytes. Foundation's costs about a microsecond a call, which dominates a
+    /// `tag:` refilter of a million entries. Returns nil when the text or needle leaves ASCII before a match,
+    /// so Unicode case folding stays Foundation's.
+    static func asciiContains(_ text: String, _ needle: String) -> Bool? {
+        var text = text
+        var needle = needle
+        return text.withUTF8 { haystack in
+            needle.withUTF8 { needle -> Bool? in
+                guard let first = needle.first else { return false }
+                guard first < 0x80 else { return nil }
+                let firstLower = lowered(first)
+                let count = needle.count
+                var index = 0
+                while index < haystack.count {
+                    let byte = haystack[index]
+                    if byte >= 0x80 { return nil }
+                    if lowered(byte) == firstLower, index + count <= haystack.count {
+                        var offset = 1
+                        while offset < count {
+                            let expected = needle[offset]
+                            if expected >= 0x80 { return nil }
+                            let actual = haystack[index + offset]
+                            if actual >= 0x80 { return nil }
+                            if lowered(actual) != lowered(expected) { break }
+                            offset += 1
+                        }
+                        if offset == count { return true }
+                    }
+                    index += 1
+                }
+                return needle.contains { $0 >= 0x80 } ? nil : false
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func lowered(_ byte: UInt8) -> UInt8 {
+        byte &- 0x41 < 26 ? byte | 0x20 : byte
     }
 }
 
