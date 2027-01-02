@@ -196,6 +196,7 @@ final class LogSession: Identifiable {
     @ObservationIgnored private var processRefreshForced = false
     @ObservationIgnored private var lastProcessRefresh = Date.distantPast
     @ObservationIgnored private var processResolver = ProcessNameResolver()
+    @ObservationIgnored private var tagInterner = StringInterner()
     /// How many `ps` lookups this session ran. For debug output.
     @ObservationIgnored private(set) var processLookupCount = 0
 
@@ -679,6 +680,7 @@ final class LogSession: Identifiable {
             }
             entry.id = nextID
             nextID += 1
+            entry.tag = tagInterner.intern(entry.tag)
             processResolver.stamp(&entry, now: now)
             packageTracker.map.stamp(&entry)
             if entry.processName == nil, let uid = PackageUIDMap.uid(fromLogcat: entry.uid) {
