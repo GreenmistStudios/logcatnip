@@ -175,6 +175,8 @@ final class LogSession: Identifiable {
     /// don't rebuild and compare it.
     @ObservationIgnored private var signalSummaryGeneration = -1
     @ObservationIgnored private var refilterInFlight = false
+    /// The latest refilter, so benchmarks can wait for it.
+    @ObservationIgnored private(set) var refilterTask: Task<Void, Never>?
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private var filterDebounce: Task<Void, Never>?
     @ObservationIgnored private var ageRefresh: Task<PeriodicRefresh.Ending, Never>?
@@ -1093,7 +1095,7 @@ final class LogSession: Identifiable {
         let warningIDs = warningAnchorIDs
         refilterInFlight = true
 
-        Task { [weak self] in
+        refilterTask = Task { [weak self] in
             let (rows, visible, ignored, widest, errorRows, fatalRows, warningRows) = await Task.detached(
                 priority: .userInitiated
             ) {
