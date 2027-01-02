@@ -72,6 +72,9 @@ public struct FilterCompletionSource: Sendable {
     public var tagCounts: [String: Int]
     /// Entries seen per full process name.
     public var processCounts: [String: Int]
+    /// Entries seen per package for pids with no process name, from the owners of their uid. A shared uid
+    /// counts for each of its packages, as `package:` matches any of them.
+    public var uidPackageCounts: [String: Int]
     /// Process names from the latest `ps`.
     public var runningProcesses: [String]
     public var pids: [FilterPidInfo]
@@ -83,6 +86,7 @@ public struct FilterCompletionSource: Sendable {
     public init(
         tagCounts: [String: Int] = [:],
         processCounts: [String: Int] = [:],
+        uidPackageCounts: [String: Int] = [:],
         runningProcesses: [String] = [],
         pids: [FilterPidInfo] = [],
         myPackages: [String] = [],
@@ -90,6 +94,7 @@ public struct FilterCompletionSource: Sendable {
     ) {
         self.tagCounts = tagCounts
         self.processCounts = processCounts
+        self.uidPackageCounts = uidPackageCounts
         self.runningProcesses = runningProcesses
         self.pids = pids
         self.myPackages = myPackages
@@ -305,6 +310,9 @@ public enum FilterCompletion {
         for (process, count) in source.processCounts {
             let package = LogEntry.packageName(forProcess: process)
             if isPackageName(package) { counts[package, default: 0] += count }
+        }
+        for (package, count) in source.uidPackageCounts where isPackageName(package) {
+            counts[package, default: 0] += count
         }
         let seen = counts.filter { matcher.matches($0.key) }.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         result += seen.map { ($0.key, entryCount($0.value)) }

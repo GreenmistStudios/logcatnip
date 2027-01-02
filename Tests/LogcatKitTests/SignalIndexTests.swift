@@ -170,6 +170,26 @@ private let fatalException = """
         #expect(index.groups.map(\.count) == [2])
     }
 
+    @Test func unnamedProcessTakesItsPackageFromASoleUidOwner() {
+        let owners = PackageUIDMap(owners: [10234: ["com.example.app"]])
+        var outOfMemory = entry(0, at: 100, "art", .warn, "Throwing OutOfMemoryError \"Failed to allocate\"")
+        var leak = entry(1, at: 101, "WindowManager", .error, "Activity com.example.app.MainActivity has leaked window DecorView@8b6f2a1[MainActivity] that was originally added here")
+        outOfMemory.uid = "10234"
+        leak.uid = "1010234"
+        owners.stamp(&outOfMemory)
+        owners.stamp(&leak)
+        let index = index([outOfMemory, leak])
+        #expect(index.occurrences.map(\.package) == ["com.example.app", "com.example.app"])
+    }
+
+    @Test func sharedUidLeavesThePackageEmpty() {
+        let owners = PackageUIDMap(owners: [10234: ["com.example.app", "com.example.helper"]])
+        var outOfMemory = entry(0, at: 100, "art", .warn, "Throwing OutOfMemoryError \"Failed to allocate\"")
+        outOfMemory.uid = "10234"
+        owners.stamp(&outOfMemory)
+        #expect(index([outOfMemory]).occurrences.map(\.package) == [nil])
+    }
+
     @Test func detailWithoutOpenOccurrenceIsIgnored() {
         let index = index([entry(0, at: 100, "DEBUG", .assert, "    #00 pc 0000000000001a2c  /system/lib64/libc.so (abort+12)")])
         #expect(index.occurrences.isEmpty)

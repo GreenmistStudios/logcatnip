@@ -1438,16 +1438,23 @@ final class LogSession: Identifiable {
 
     func completionSource() -> FilterCompletionSource {
         var processCounts: [String: Int] = [:]
+        var uidPackageCounts: [String: Int] = [:]
         var pids: [FilterPidInfo] = []
         pids.reserveCapacity(pidActivity.count)
         for (pid, activity) in pidActivity {
-            let name = entry(withID: activity.lastID).flatMap(processName(for:))
-            if let name { processCounts[name, default: 0] += activity.count }
+            let last = entry(withID: activity.lastID)
+            let name = last.flatMap(processName(for:))
+            if let name {
+                processCounts[name, default: 0] += activity.count
+            } else if let owner = last.flatMap(packageOwner(for:)) {
+                for package in owner.packages { uidPackageCounts[package, default: 0] += activity.count }
+            }
             pids.append(FilterPidInfo(pid: pid, count: activity.count, processName: name))
         }
         return FilterCompletionSource(
             tagCounts: tagCounts,
             processCounts: processCounts,
+            uidPackageCounts: uidPackageCounts,
             runningProcesses: Array(processResolver.runningNames),
             pids: pids,
             myPackages: Defaults.myPackages.sorted(),
@@ -1507,8 +1514,10 @@ final class LogSession: Identifiable {
         let context = CrashReport.contextEntries(
             for: occurrence, in: entries, firstID: firstID, lines: Defaults.crashReportContextLinesValue
         )
-        let anchorProcess = context.first { $0.id == occurrence.id }?.processName
-        let package = occurrence.package ?? anchorProcess.map(LogEntry.packageName(forProcess:))
+        let anchor = context.first { $0.id == occurrence.id }
+        let uidOwner = anchor.flatMap { $0.processName == nil ? packageOwner(for: $0) : nil }
+        let package = occurrence.package ?? anchor?.processName.map(LogEntry.packageName(forProcess:))
+            ?? uidOwner.flatMap { $0.packages.count == 1 ? $0.packages[0] : nil }
         var device: DeviceInfo?
         var source: String?
         switch self.source {
@@ -1521,7 +1530,8 @@ final class LogSession: Identifiable {
         }
         let app = await appVersion(of: package)
         return CrashReport(
-            occurrence: occurrence, device: device, source: source, app: app, package: package, context: context
+            occurrence: occurrence, device: device, source: source, app: app, package: package, uidOwner: uidOwner,
+            context: context
         ).markdown()
     }
 

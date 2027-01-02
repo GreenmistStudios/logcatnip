@@ -37,9 +37,11 @@ final class SessionScreenshotTests {
         try await Snapshot.assertSnapshot(
             of: content(session, wrapLines: true),
             named: "session-wrapped",
-            // Tall enough not to scroll: rows under the header would show through, because its blur
-            // material is not captured.
-            size: CGSize(width: 820, height: 820)
+            // Wide enough that wrapped messages stay a few lines, and tall enough not to scroll: rows under the
+            // header would show through, because its blur material is not captured.
+            size: CGSize(width: 1200, height: 580),
+            // Past the table's 250 ms height pass for rows that were offscreen when the width settled.
+            settle: .milliseconds(500)
         )
     }
 
