@@ -36,7 +36,9 @@ Android Studio's Logcat window.
 - **Package names for short-lived processes.** Logcatnip names processes from ActivityManager's `Start proc`
   lines as they stream, then from `ps`, and, for a process that exited before either, from the app that owns
   the entry's uid (`pm list packages -U`, Android 8.0+). Apps that crash at startup, broadcast receivers and
-  `:remote` processes still match `package:`. A package found only through the uid is shown dimmed in italics.
+  `:remote` processes still match `package:` and are suggested when you type it. Their crashes, ANRs and
+  warnings are grouped under the app when the uid belongs to a single package, and Copy Crash Report marks an
+  app found this way `(from uid)`. A package found only through the uid is shown dimmed in italics.
 - **Process markers.** `PROCESS STARTED (pid) for package …` and `PROCESS ENDED (pid) for package …` rows show
   where each run of an app starts and ends, with `(crashed)` or `(force stopped)` when the log says. They come
   from ActivityManager's lines in the system buffer (one of logcat's default buffers), from its

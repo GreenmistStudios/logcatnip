@@ -39,9 +39,10 @@ enum Snapshot {
         named name: String,
         size: CGSize,
         appearance: NSAppearance.Name = .aqua,
+        settle: Duration = .zero,
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let image = try await render(view, size: size, appearance: appearance)
+        let image = try await render(view, size: size, appearance: appearance, settle: settle)
         let reference = referenceDirectory.appending(path: "\(name).png")
         let fileManager = FileManager.default
 
@@ -77,8 +78,11 @@ enum Snapshot {
         Issue.record(Comment(rawValue: message), sourceLocation: sourceLocation)
     }
 
-    /// Hosts the view in a borderless offscreen window and draws it into an sRGB bitmap.
-    static func render(_ view: some View, size: CGSize, appearance: NSAppearance.Name) async throws -> CGImage {
+    /// Hosts the view in a borderless offscreen window and draws it into an sRGB bitmap. `settle` waits longer
+    /// for work the view defers on purpose, such as the wrapped table's height pass for offscreen rows.
+    static func render(
+        _ view: some View, size: CGSize, appearance: NSAppearance.Name, settle: Duration = .zero
+    ) async throws -> CGImage {
         // Without a trackpad macOS shows scroll bars all the time, and they take width from the content. Set before AppKit
         // reads it, in the test runner's own defaults.
         UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
@@ -104,6 +108,9 @@ enum Snapshot {
         for _ in 0..<6 {
             hosting.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
+        }
+        if settle > .zero {
+            try await Task.sleep(for: settle)
         }
         hosting.layoutSubtreeIfNeeded()
 

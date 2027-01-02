@@ -165,6 +165,17 @@ private func spans(_ query: String) -> [String] {
         #expect(suggestions("package:", source).map(\.detail) == ["My packages: com.x", "30 entries", "15 entries", "Running"])
     }
 
+    @Test func uidPackagesAreSuggested() {
+        var source = processSource
+        source.uidPackageCounts = ["com.example.app": 4, "com.gone.app": 7, "com.shared.a": 2, "com.shared.b": 2]
+        #expect(labels("package:", source) == [
+            "mine", "com.android.systemui", "com.example.app", "com.gone.app", "com.shared.a", "com.shared.b",
+            "com.google.android.gms",
+        ])
+        #expect(suggestions("package:com.e", source).map(\.detail) == ["19 entries"])
+        #expect(!labels("process:", source).contains("com.gone.app"))
+    }
+
     @Test func mineDescribesAnEmptyList() {
         #expect(suggestions("package:").first?.detail == "My packages (none set; matches everything)")
         var source = FilterCompletionSource()
