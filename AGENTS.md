@@ -227,6 +227,15 @@ an ad-hoc signed release once signed ones exist.
   Views rendered in tests take settings as values (see `SessionContent`) rather than reading
   `@AppStorage`. Blur materials, such as the table header's, are not captured, so size views so the
   table does not scroll.
+- Testing UI changes: before you push a change to views, the table or anything they draw, run the
+  screenshot tests the way the Screenshots workflow does, `env -u CI swift test --filter LogcatnipTests`
+  (with `CI` set, a missing reference records and passes). Open every PNG you recorded and check that the
+  first rows are visible below the header and that no rows overlap. A scrolled or half-laid-out render
+  passes on your Mac and then fails on the runner by a few hundred pixels. Work a view defers on purpose,
+  such as the wrapped table's 250 ms height pass, needs `settle:` in `Snapshot.assertSnapshot`. After
+  pushing, check the Screenshots run with `gh pr checks`; if it fails, download `screenshot-differences`
+  (`gh run download <run-id>`) and read the `.diff.png` before re-recording. A failure the PR didn't cause
+  usually means a flaky test; fix it rather than re-recording it to match the runner.
 - Use Swift Testing for new tests, not XCTest. Write a failing test first for parser and filter bugs.
 - Mark public `LogcatKit` types `Sendable`. Use `@unchecked Sendable` only for lock-guarded boxes, and
   explain the locking in a comment.
