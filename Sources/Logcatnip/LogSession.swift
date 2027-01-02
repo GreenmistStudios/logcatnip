@@ -664,7 +664,6 @@ final class LogSession: Identifiable {
             if let event = ProcessEvent(batch[index]) { events[index] = event }
         }
         let hoisted = events.isEmpty ? [:] : ProcessMarkerTracker.hoistedStarts(in: batch, events: events)
-        entries.reserveCapacity(entries.count + batch.count)
         for index in batch.indices {
             var entry = batch[index]
             if let resumeAfter {
