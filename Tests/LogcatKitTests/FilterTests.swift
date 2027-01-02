@@ -30,9 +30,33 @@ private func sameMeaning(_ a: String, _ b: String, caseSensitive: Bool = false) 
         #expect(filter.matches(entry(), context: FilterContext()))
     }
 
+    @Test func caseInsensitiveContainsOutsideASCII() throws {
+        #expect(TextMatcher.asciiContains("ActivityManager", "MANAGER") == true)
+        #expect(TextMatcher.asciiContains("ActivityManager", "managers") == false)
+        // Foundation finds no empty range, so an empty quoted term hides every row in both case modes.
+        #expect(TextMatcher.asciiContains("ActivityManager", "") == false)
+        #expect(try !matches("\"\"", entry()))
+        #expect(TextMatcher.asciiContains("Ärger", "rger") == nil)
+        #expect(TextMatcher.asciiContains("Manager Ä", "manager") == true)
+        #expect(TextMatcher.asciiContains("Manager", "ä") == nil)
+        #expect(TextMatcher.asciiContains("[@`{", "{") == true)
+        #expect(TextMatcher.asciiContains("[", "{") == false)
+        let e = entry(tag: "ÄrgerLog", message: "Größe: 12 KB")
+        #expect(try matches("tag:ärger", e))
+        #expect(try matches("tag:RGERLOG", e))
+        #expect(try matches("message:grösse", e) == (("Größe: 12 KB" as NSString).range(of: "grösse", options: [.caseInsensitive, .literal]).location != NSNotFound))
+        #expect(try matches("message:\"12 kb\"", e))
+        #expect(try !matches("tag:argerlog", e))
+        #expect(try matches("tag=:ärgerlog", e))
+        #expect(try !matches("tag=:ärger", e))
+    }
+
     @Test func tagOperators() throws {
         let e = entry(tag: "ActivityManager")
         #expect(try matches("tag:activity", e))
+        #expect(try matches("tag:MANAGER", e))
+        #expect(try matches("tag:r", e))
+        #expect(try !matches("tag:managers", e))
         #expect(try !matches("tag:activity", e, caseSensitive: true))
         #expect(try matches("tag=:activitymanager", e))
         #expect(try !matches("tag=:Activity", e))

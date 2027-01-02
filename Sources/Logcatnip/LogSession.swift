@@ -175,6 +175,8 @@ final class LogSession: Identifiable {
     /// don't rebuild and compare it.
     @ObservationIgnored private var signalSummaryGeneration = -1
     @ObservationIgnored private var refilterInFlight = false
+    /// The latest refilter, so benchmarks can wait for it.
+    @ObservationIgnored private(set) var refilterTask: Task<Void, Never>?
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private var filterDebounce: Task<Void, Never>?
     @ObservationIgnored private var ageRefresh: Task<PeriodicRefresh.Ending, Never>?
@@ -194,6 +196,7 @@ final class LogSession: Identifiable {
     @ObservationIgnored private var processRefreshForced = false
     @ObservationIgnored private var lastProcessRefresh = Date.distantPast
     @ObservationIgnored private var processResolver = ProcessNameResolver()
+    @ObservationIgnored private var tagInterner = StringInterner()
     /// How many `ps` lookups this session ran. For debug output.
     @ObservationIgnored private(set) var processLookupCount = 0
 
@@ -662,7 +665,6 @@ final class LogSession: Identifiable {
             if let event = ProcessEvent(batch[index]) { events[index] = event }
         }
         let hoisted = events.isEmpty ? [:] : ProcessMarkerTracker.hoistedStarts(in: batch, events: events)
-        entries.reserveCapacity(entries.count + batch.count)
         for index in batch.indices {
             var entry = batch[index]
             if let resumeAfter {
@@ -678,6 +680,7 @@ final class LogSession: Identifiable {
             }
             entry.id = nextID
             nextID += 1
+            entry.tag = tagInterner.intern(entry.tag)
             processResolver.stamp(&entry, now: now)
             packageTracker.map.stamp(&entry)
             if entry.processName == nil, let uid = PackageUIDMap.uid(fromLogcat: entry.uid) {
@@ -1093,7 +1096,7 @@ final class LogSession: Identifiable {
         let warningIDs = warningAnchorIDs
         refilterInFlight = true
 
-        Task { [weak self] in
+        refilterTask = Task { [weak self] in
             let (rows, visible, ignored, widest, errorRows, fatalRows, warningRows) = await Task.detached(
                 priority: .userInitiated
             ) {
